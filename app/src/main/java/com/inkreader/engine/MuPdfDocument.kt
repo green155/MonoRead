@@ -83,13 +83,13 @@ class MuPdfDocument private constructor(
         withPage(index) { page ->
             val m = AndroidDrawDevice.fitPage(page, width, height)
             val inv = Matrix.Inverted(m)
-            var a = Point(x0, y0).transform(inv)
-            var b = Point(x1, y1).transform(inv)
+            val a = Point(x0, y0).transform(inv)
+            val b = Point(x1, y1).transform(inv)
             val st: StructuredText = page.toStructuredText()
             try {
-                val snapped = st.snapSelection(a, b, StructuredText.SELECT_WORDS) ?: return@withPage null
-                a = Point(snapped.ul_x, snapped.ul_y)
-                b = Point(snapped.lr_x, snapped.lr_y)
+                // snapSelection moves a and b in place to the word edges (mid-line height).
+                // Its returned quad's corners sit on line edges and would leak into the line above.
+                st.snapSelection(a, b, StructuredText.SELECT_WORDS) ?: return@withPage null
                 val quads = st.highlight(a, b) ?: return@withPage null
                 val text = st.copy(a, b)?.trim().orEmpty()
                 if (text.isEmpty() || quads.isEmpty()) null

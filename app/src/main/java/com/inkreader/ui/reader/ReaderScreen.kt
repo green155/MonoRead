@@ -2,6 +2,11 @@ package com.inkreader.ui.reader
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.offset
@@ -327,7 +332,9 @@ private fun Reader(
 
     val margin = if (doc.isReflowable) text.marginDp.dp else 0.dp
     val footer = 22.dp
-    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+    // Only the display cutout is padded: system bars come and go with the menu, and padding
+    // for them would change the page size and re-paginate the book every time the menu opens.
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout)) {
         val density = LocalDensity.current
         val wPx = with(density) { (maxWidth - margin * 2).roundToPx() }.coerceAtLeast(100)
         val hPx = with(density) { (maxHeight - margin * 2 - footer).roundToPx() }.coerceAtLeast(100)
@@ -374,7 +381,9 @@ private fun Reader(
             val p = page
             val near = notes.highlights.filter { h ->
                 val hp = pageOf(h.page, h.progress)
-                if (doc.isReflowable) abs(hp - p) <= 2 else hp == p
+                // Neighbour pages only for passages long enough to run over a page edge:
+                // a short one ("Глава") would match the same word elsewhere.
+                hp == p || (doc.isReflowable && abs(hp - p) <= 2 && h.text.length >= 40)
             }
             val list = withContext(Dispatchers.Default) {
                 buildList {
@@ -695,9 +704,10 @@ private fun ReaderMenu(
     onClose: () -> Unit,
     goTo: (Int) -> Unit,
 ) {
+    // Surfaces run under the system bars shown with the menu; their contents stay clear of them.
     Column(Modifier.fillMaxSize()) {
         Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
-            Column {
+            Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Библиотека") }
                     Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -714,7 +724,7 @@ private fun ReaderMenu(
         }
         Box(Modifier.weight(1f))
         Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 16.dp, vertical = 8.dp)) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 var slider by remember(page, count) { mutableFloatStateOf(page.toFloat()) }
                 Text("Страница ${slider.roundToInt() + 1} из $count", modifier = Modifier.padding(top = 8.dp))

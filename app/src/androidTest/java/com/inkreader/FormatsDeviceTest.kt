@@ -38,7 +38,7 @@ class FormatsDeviceTest {
                         val box = hits.firstOrNull()?.firstOrNull()
                         val one = box?.let { doc.select(0, 600, 1200, (it.left + it.right) / 2, (it.top + it.bottom) / 2, (it.left + it.right) / 2, (it.top + it.bottom) / 2) }
                         val range = box?.let { doc.select(0, 600, 1200, it.left + 1, (it.top + it.bottom) / 2, 590f, it.bottom + 60f) }
-                        if (word.isNotEmpty() && (hits.isEmpty() || one == null || !one.text.contains(word.take(3), ignoreCase = true)))
+                        if (word.isNotEmpty() && (hits.isEmpty() || one?.text != word))
                             error("text layer: word=$word hits=${hits.size} one=${one?.text}")
                         "word=$word hits=${hits.size} one='${one?.text}' range=${range?.rects?.size}r '${range?.text?.take(50)}'"
                     }
