@@ -22,17 +22,26 @@ data class Settings(
     val text: Map<DisplayProfile, TextSettings> = DisplayProfile.entries.associateWith { TextSettings.default(it) },
 )
 
-data class TextSettings(val fontSizePt: Float, val marginDp: Int) {
+/** Page colours. AUTO follows the phone's dark theme. SEPIA is offered on colour screens only. */
+enum class PageTheme { AUTO, DAY, NIGHT, SEPIA }
+
+data class TextSettings(val fontSizePt: Float, val marginDp: Int, val theme: PageTheme = PageTheme.AUTO) {
     companion object {
         fun default(p: DisplayProfile) = when (p) {
-            DisplayProfile.EINK -> TextSettings(fontSizePt = 8f, marginDp = 12)
+            DisplayProfile.EINK -> TextSettings(fontSizePt = 8f, marginDp = 12, theme = PageTheme.DAY)
             DisplayProfile.COLOR -> TextSettings(fontSizePt = 7f, marginDp = 16)
         }
     }
 }
 
 /** [progress] (0..1) restores the position when re-pagination changes page numbers. */
-data class RecentBook(val uri: String, val title: String, val page: Int, val progress: Float = 0f)
+data class RecentBook(
+    val uri: String,
+    val title: String,
+    val page: Int,
+    val progress: Float = 0f,
+    val author: String? = null,
+)
 
 class SettingsRepository(private val context: Context) {
     private object K {
@@ -41,6 +50,7 @@ class SettingsRepository(private val context: Context) {
         val recent = stringPreferencesKey("recent_books")
         fun fontSize(p: DisplayProfile) = floatPreferencesKey("font_size_${p.name}")
         fun margin(p: DisplayProfile) = intPreferencesKey("margin_${p.name}")
+        fun theme(p: DisplayProfile) = stringPreferencesKey("theme_${p.name}")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { p ->
@@ -51,7 +61,11 @@ class SettingsRepository(private val context: Context) {
             recentBooks = decodeRecent(p[K.recent]),
             text = DisplayProfile.entries.associateWith { prof ->
                 val d = TextSettings.default(prof)
-                TextSettings(p[K.fontSize(prof)] ?: d.fontSizePt, p[K.margin(prof)] ?: d.marginDp)
+                TextSettings(
+                    p[K.fontSize(prof)] ?: d.fontSizePt,
+                    p[K.margin(prof)] ?: d.marginDp,
+                    p[K.theme(prof)]?.let { runCatching { PageTheme.valueOf(it) }.getOrNull() } ?: d.theme,
+                )
             },
         )
     }
@@ -65,6 +79,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun setText(profile: DisplayProfile, t: TextSettings) = context.dataStore.edit {
         it[K.fontSize(profile)] = t.fontSizePt.coerceIn(4f, 24f)
         it[K.margin(profile)] = t.marginDp.coerceIn(0, 64)
+        it[K.theme(profile)] = t.theme.name
     }
 
     /** Moves the book to the top of the recent list and stores its position. */
@@ -80,12 +95,30 @@ class SettingsRepository(private val context: Context) {
         p[K.recent] = encodeRecent((listOf(existing) + list.filter { it.uri != uri }).take(MAX_RECENT))
     }
 
-    // Simple line-based storage; replaced by Room in v0.1 library work.
-    private fun encodeRecent(list: List<RecentBook>) =
-        list.joinToString("\n") { "${it.page}\t${it.progress}\t${it.title.replace('\t', ' ').replace('\n', ' ')}\t${it.uri}" }
+    private fun encodeRecent(list: List<RecentBook>): String = org.json.JSONArray().apply {
+        list.forEach { b ->
+            put(org.json.JSONObject().apply {
+                put("uri", b.uri); put("title", b.title); put("page", b.page)
+                put("progress", b.progress.toDouble()); b.author?.let { put("author", it) }
+            })
+        }
+    }.toString()
 
-    private fun decodeRecent(s: String?): List<RecentBook> =
-        s.orEmpty().lines().mapNotNull { line ->
+    private fun decodeRecent(s: String?): List<RecentBook> {
+        if (s.isNullOrBlank()) return emptyList()
+        if (s.trimStart().startsWith("[")) return runCatching {
+            val arr = org.json.JSONArray(s)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                RecentBook(
+                    uri = o.getString("uri"), title = o.optString("title"), page = o.optInt("page"),
+                    progress = o.optDouble("progress", 0.0).toFloat(),
+                    author = o.optString("author").takeIf { it.isNotBlank() },
+                )
+            }
+        }.getOrDefault(emptyList())
+        // v0.1/0.2 tab-separated format
+        return s.lines().mapNotNull { line ->
             val parts = line.split('\t', limit = 4)
             when (parts.size) {
                 4 -> RecentBook(parts[3], parts[2], parts[0].toIntOrNull() ?: 0, parts[1].toFloatOrNull() ?: 0f)
@@ -93,6 +126,7 @@ class SettingsRepository(private val context: Context) {
                 else -> null
             }
         }
+    }
 
     private companion object { const val MAX_RECENT = 30 }
 }

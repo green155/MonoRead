@@ -47,7 +47,20 @@ import androidx.compose.ui.unit.dp
 import com.inkreader.display.DisplayDetector
 import com.inkreader.display.DisplayMode
 import com.inkreader.display.DisplayProfile
+import com.inkreader.engine.BookFormat
 import com.inkreader.engine.DocumentOpener
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.inkreader.settings.RecentBook
 import com.inkreader.settings.Settings
 import com.inkreader.settings.SettingsRepository
@@ -105,6 +118,10 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
 @Composable
 private fun BookRow(book: RecentBook, onClick: () -> Unit) {
     val eink = LocalDisplayProfile.current == DisplayProfile.EINK
+    val context = LocalContext.current
+    val cover by produceState<android.graphics.Bitmap?>(null, book.uri) {
+        value = withContext(Dispatchers.IO) { Covers.load(context, book.uri) }
+    }
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
@@ -112,13 +129,34 @@ private fun BookRow(book: RecentBook, onClick: () -> Unit) {
         border = if (eink) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
         elevation = if (eink) CardDefaults.cardElevation(0.dp) else CardDefaults.cardElevation(),
     ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val fmt = com.inkreader.engine.BookFormat.fromName(book.title)?.label
-            Text(
-                listOfNotNull(fmt, if (book.progress > 0f) "${(book.progress * 100).toInt()}%" else "не начата").joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
-            )
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(width = 56.dp, height = 84.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    .background(Color.White),
+                contentAlignment = Alignment.Center,
+            ) {
+                val c = cover
+                if (c != null) Image(c.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                else Text(BookFormat.fromName(book.title)?.label ?: "📖", style = MaterialTheme.typography.labelSmall, color = Color.Black)
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                book.author?.let {
+                    Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.padding(2.dp))
+                val pct = (book.progress * 100).toInt()
+                Text(if (book.progress > 0f || book.page > 0) "Прочитано $pct%" else "Не начата", style = MaterialTheme.typography.bodySmall)
+                if (book.progress > 0f) {
+                    LinearProgressIndicator(
+                        progress = { book.progress },
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        drawStopIndicator = {},
+                    )
+                }
+            }
         }
     }
 }

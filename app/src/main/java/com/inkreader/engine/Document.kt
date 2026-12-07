@@ -13,6 +13,7 @@ interface Document : Closeable {
     val format: BookFormat
     /** Title from metadata, if any. */
     val title: String?
+    val author: String? get() = null
     /** Reflowable documents (EPUB, FB2, TXT, ...) re-paginate on [layout]. */
     val isReflowable: Boolean
     /** Current page count (changes after [layout] for reflowable documents). */

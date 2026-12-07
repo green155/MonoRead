@@ -16,6 +16,9 @@ class MuPdfDocument private constructor(
     override val title: String? =
         runCatching { doc.getMetaData(FitzDocument.META_INFO_TITLE) }.getOrNull()?.takeIf { it.isNotBlank() }
 
+    override val author: String? =
+        runCatching { doc.getMetaData(FitzDocument.META_INFO_AUTHOR) }.getOrNull()?.takeIf { it.isNotBlank() }
+
     override val isReflowable: Boolean = doc.isReflowable
 
     @Volatile private var count = doc.countPages()
@@ -73,6 +76,7 @@ class MuPdfDocument private constructor(
             @page { margin: 0 !important; }
             html, body { margin: 0 !important; padding: 0 !important; }
             p { text-align: justify; }
+            body, p, div, li, blockquote { line-height: 1.4 !important; }
         """
 
         init {

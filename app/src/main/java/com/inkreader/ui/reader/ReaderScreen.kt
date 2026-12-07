@@ -59,6 +59,16 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.height
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.inkreader.settings.PageTheme
+import com.inkreader.ui.library.Covers
+import java.text.DateFormat
+import java.util.Date
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,17 +110,19 @@ fun ReaderScreen(
 
     // Saved position is read once, when the book is opened.
     val saved = remember(uri) { settings.recentBooks.firstOrNull { it.uri == uri.toString() } }
+    val profile = LocalDisplayProfile.current
+    val colors = PageColors.of((settings.text[profile] ?: TextSettings.default(profile)).theme, profile)
 
-    Surface(Modifier.fillMaxSize(), color = Color.White) {
+    Surface(Modifier.fillMaxSize(), color = colors.background, contentColor = colors.ink) {
         when (val r = doc) {
-            null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Открываю…", color = Color.Black) }
+            null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Открываю…") }
             else -> r.fold(
-                onSuccess = { Reader(it, uri, saved, settings, repo, onClose) },
+                onSuccess = { Reader(it, uri, saved, settings, repo, colors, onClose) },
                 onFailure = { e ->
                     Column(Modifier.safeDrawingPadding().padding(24.dp)) {
-                        Text("Не удалось открыть файл", style = MaterialTheme.typography.titleLarge, color = Color.Black)
+                        Text("Не удалось открыть файл", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.padding(4.dp))
-                        Text(e.message ?: e.javaClass.simpleName, color = Color.Black)
+                        Text(e.message ?: e.javaClass.simpleName)
                         Spacer(Modifier.padding(8.dp))
                         OutlinedButton(onClick = onClose) { Text("В библиотеку") }
                     }
@@ -127,14 +139,18 @@ private fun Reader(
     saved: RecentBook?,
     settings: Settings,
     repo: SettingsRepository,
+    colors: PageColors,
     onClose: () -> Unit,
 ) {
+    val context = LocalContext.current
     val profile = LocalDisplayProfile.current
     val eink = LocalEink.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val text = settings.text[profile] ?: TextSettings.default(profile)
-    val title = remember(uri) { saved?.title ?: doc.title ?: "" }
+    // Metadata title beats the file name ("Junkie" instead of "burroughs_junkie_1953.epub").
+    val title = remember(uri) { doc.title ?: saved?.title ?: "" }
+    val toc by produceState(emptyList<TocItem>(), doc) { value = withContext(Dispatchers.Default) { doc.toc() } }
 
     var page by remember(uri) { mutableIntStateOf(0) }
     var pageCount by remember(uri) { mutableIntStateOf(doc.pageCount) }
@@ -163,7 +179,7 @@ private fun Reader(
     // Remember position + e-ink refresh policy on every page change.
     LaunchedEffect(page, ready) {
         if (!ready) return@LaunchedEffect
-        repo.touchBook(RecentBook(uri.toString(), title, page, progressOf(page, pageCount)))
+        repo.touchBook(RecentBook(uri.toString(), title, page, progressOf(page, pageCount), doc.author))
         if (profile == DisplayProfile.EINK && settings.fullRefreshEvery > 0) {
             turnsSinceFull++
             if (turnsSinceFull >= settings.fullRefreshEvery) {
@@ -177,15 +193,29 @@ private fun Reader(
         }
     }
 
+    val window = (context as? android.app.Activity)?.window
+    DisposableEffect(window, menuVisible, colors.dark) {
+        if (window != null) {
+            val ctl = WindowCompat.getInsetsController(window, view)
+            ctl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            ctl.isAppearanceLightStatusBars = !colors.dark
+            if (menuVisible) ctl.show(WindowInsetsCompat.Type.systemBars()) else ctl.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            window?.let { WindowCompat.getInsetsController(it, view).show(WindowInsetsCompat.Type.systemBars()) }
+        }
+    }
+
     LaunchedEffect(menuVisible || tocVisible) {
         if (profile == DisplayProfile.EINK) eink.fastMode(view, menuVisible || tocVisible)
     }
 
     val margin = if (doc.isReflowable) text.marginDp.dp else 0.dp
+    val footer = 22.dp
     BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
         val density = LocalDensity.current
         val wPx = with(density) { (maxWidth - margin * 2).roundToPx() }.coerceAtLeast(100)
-        val hPx = with(density) { (maxHeight - margin * 2).roundToPx() }.coerceAtLeast(100)
+        val hPx = with(density) { (maxHeight - margin * 2 - footer).roundToPx() }.coerceAtLeast(100)
 
         // Re-paginate reflowable books when the page size or font changes, keeping the reading position.
         LaunchedEffect(wPx, hPx, text.fontSizePt) {
@@ -205,6 +235,7 @@ private fun Reader(
             firstLayout = false
             layoutVersion++
             ready = true
+            if (!Covers.exists(context, uri.toString())) withContext(Dispatchers.Default) { Covers.save(context, uri.toString(), doc) }
         }
 
         val cache = remember(doc, wPx, hPx, layoutVersion) { LruCache<Int, Bitmap>(3) }
@@ -238,20 +269,29 @@ private fun Reader(
                 } else Modifier
             )
 
-        Box(Modifier.fillMaxSize().then(gestures).padding(margin), contentAlignment = Alignment.Center) {
-            if (ready) {
-                if (profile == DisplayProfile.COLOR) {
-                    AnimatedContent(
-                        targetState = page to layoutVersion,
-                        transitionSpec = {
-                            slideInHorizontally { w -> w * direction } togetherWith slideOutHorizontally { w -> -w * direction }
-                        },
-                        label = "page",
-                    ) { (p, _) -> PageImage(p, layoutVersion, ::bitmapFor) }
-                } else {
-                    PageImage(page, layoutVersion, ::bitmapFor)
+        Column(Modifier.fillMaxSize().then(gestures)) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(margin), contentAlignment = Alignment.Center) {
+                if (ready) {
+                    if (profile == DisplayProfile.COLOR) {
+                        AnimatedContent(
+                            targetState = page to layoutVersion,
+                            transitionSpec = {
+                                slideInHorizontally { w -> w * direction } togetherWith slideOutHorizontally { w -> -w * direction }
+                            },
+                            label = "page",
+                        ) { (p, _) ->
+                            Box(Modifier.fillMaxSize().background(colors.background)) { PageImage(p, layoutVersion, colors, ::bitmapFor) }
+                        }
+                    } else {
+                        PageImage(page, layoutVersion, colors, ::bitmapFor)
+                    }
                 }
             }
+            if (ready) Footer(
+                chapter = toc.lastOrNull { it.page in 0..page }?.title ?: title,
+                page = page, count = pageCount, colors = colors,
+                modifier = Modifier.height(footer).padding(horizontal = margin.coerceAtLeast(12.dp)),
+            )
         }
 
         if (menuVisible) ReaderMenu(
@@ -260,25 +300,45 @@ private fun Reader(
             count = pageCount,
             reflowable = doc.isReflowable,
             text = text,
+            profile = profile,
             onText = { t -> scope.launch { repo.setText(profile, t) } },
             onToc = { menuVisible = false; tocVisible = true },
             onClose = onClose,
             goTo = ::goTo,
         )
         if (tocVisible) TocDialog(doc, page, onDismiss = { tocVisible = false }) { goTo(it); tocVisible = false }
-        if (flashBlack) Box(Modifier.fillMaxSize().background(Color.Black))
+        if (flashBlack) Box(Modifier.fillMaxSize().background(if (colors.dark) Color.White else Color.Black))
     }
 }
 
 @Composable
-private fun PageImage(index: Int, version: Int, load: suspend (Int) -> Bitmap) {
+private fun PageImage(index: Int, version: Int, colors: PageColors, load: suspend (Int) -> Bitmap) {
     val bmp by produceState<Result<Bitmap>?>(null, index, version) { value = runCatching { load(index) } }
     when (val r = bmp) {
         null -> {}
         else -> r.fold(
-            onSuccess = { Image(it.asImageBitmap(), null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) },
-            onFailure = { Text("Ошибка страницы ${index + 1}: ${it.message}", color = Color.Black) },
+            onSuccess = {
+                Image(it.asImageBitmap(), null, contentScale = ContentScale.Fit, colorFilter = colors.filter, modifier = Modifier.fillMaxSize())
+            },
+            onFailure = { Text("Ошибка страницы ${index + 1}: ${it.message}") },
         )
+    }
+}
+
+@Composable
+private fun Footer(chapter: String, page: Int, count: Int, colors: PageColors, modifier: Modifier) {
+    val percent = if (count <= 1) 100 else (page * 100) / (count - 1)
+    // Clock updates once a minute: cheap on e-ink.
+    val time by produceState(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())) {
+        while (true) {
+            value = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
+            delay(60_000L - System.currentTimeMillis() % 60_000L)
+        }
+    }
+    val style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, color = colors.ink.copy(alpha = 0.75f))
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(chapter, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text("  $time  ·  ${page + 1}/$count  ·  $percent%", style = style, maxLines = 1)
     }
 }
 
@@ -289,6 +349,7 @@ private fun ReaderMenu(
     count: Int,
     reflowable: Boolean,
     text: TextSettings,
+    profile: DisplayProfile,
     onText: (TextSettings) -> Unit,
     onToc: () -> Unit,
     onClose: () -> Unit,
@@ -318,6 +379,7 @@ private fun ReaderMenu(
                     onValueChangeFinished = { goTo(slider.roundToInt()) },
                     valueRange = 0f..(count - 1).toFloat(),
                 )
+                ThemeRow(text.theme, profile) { onText(text.copy(theme = it)) }
                 if (reflowable) {
                     Stepper("Шрифт", "%.1f pt".format(text.fontSizePt),
                         onMinus = { onText(text.copy(fontSizePt = text.fontSizePt - 0.5f)) },
@@ -327,6 +389,21 @@ private fun ReaderMenu(
                         onPlus = { onText(text.copy(marginDp = text.marginDp + 4)) })
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ThemeRow(current: PageTheme, profile: DisplayProfile, onPick: (PageTheme) -> Unit) {
+    val options = buildList {
+        add(PageTheme.AUTO to "Авто"); add(PageTheme.DAY to "День"); add(PageTheme.NIGHT to "Ночь")
+        if (profile == DisplayProfile.COLOR) add(PageTheme.SEPIA to "Сепия")
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
+        Text("Тема", modifier = Modifier.width(72.dp))
+        options.forEach { (t, label) ->
+            FilterChip(selected = current == t, onClick = { onPick(t) }, label = { Text(label) },
+                modifier = Modifier.padding(end = 6.dp))
         }
     }
 }
