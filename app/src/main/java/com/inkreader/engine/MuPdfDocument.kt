@@ -1,7 +1,12 @@
 package com.inkreader.engine
 
 import android.graphics.Bitmap
+import com.artifex.mupdf.fitz.Matrix
 import com.artifex.mupdf.fitz.Outline
+import com.artifex.mupdf.fitz.Page
+import com.artifex.mupdf.fitz.Point
+import com.artifex.mupdf.fitz.Quad
+import com.artifex.mupdf.fitz.StructuredText
 import com.artifex.mupdf.fitz.SeekableInputStream
 import com.artifex.mupdf.fitz.android.AndroidDrawDevice
 import com.artifex.mupdf.fitz.Document as FitzDocument
@@ -45,6 +50,52 @@ class MuPdfDocument private constructor(
             page.destroy()
         }
     }
+
+    override val hasText: Boolean = format !in setOf(BookFormat.CBZ, BookFormat.IMAGE)
+
+    private inline fun <T> withPage(index: Int, block: (Page) -> T): T {
+        val page = doc.loadPage(index.coerceIn(0, count - 1))
+        try { return block(page) } finally { page.destroy() }
+    }
+
+    private fun Quad.box(m: Matrix): TextRect {
+        val r = transformed(m).toRect()
+        return TextRect(r.x0, r.y0, r.x1, r.y1)
+    }
+
+    @Synchronized
+    override fun pageText(index: Int): String = withPage(index) { page ->
+        val st = page.toStructuredText()
+        try { st.asText() } finally { st.destroy() }
+    }
+
+    @Synchronized
+    override fun find(index: Int, width: Int, height: Int, needle: String): List<List<TextRect>> {
+        if (needle.isBlank()) return emptyList()
+        return withPage(index) { page ->
+            val m = AndroidDrawDevice.fitPage(page, width, height)
+            page.search(needle)?.map { hit -> hit.map { it.box(m) } } ?: emptyList()
+        }
+    }
+
+    @Synchronized
+    override fun select(index: Int, width: Int, height: Int, x0: Float, y0: Float, x1: Float, y1: Float): TextSelection? =
+        withPage(index) { page ->
+            val m = AndroidDrawDevice.fitPage(page, width, height)
+            val inv = Matrix.Inverted(m)
+            var a = Point(x0, y0).transform(inv)
+            var b = Point(x1, y1).transform(inv)
+            val st: StructuredText = page.toStructuredText()
+            try {
+                val snapped = st.snapSelection(a, b, StructuredText.SELECT_WORDS) ?: return@withPage null
+                a = Point(snapped.ul_x, snapped.ul_y)
+                b = Point(snapped.lr_x, snapped.lr_y)
+                val quads = st.highlight(a, b) ?: return@withPage null
+                val text = st.copy(a, b)?.trim().orEmpty()
+                if (text.isEmpty() || quads.isEmpty()) null
+                else TextSelection(text.replace(Regex("\\s+"), " "), quads.map { it.box(m) })
+            } finally { st.destroy() }
+        }
 
     @Synchronized
     override fun toc(): List<TocItem> {

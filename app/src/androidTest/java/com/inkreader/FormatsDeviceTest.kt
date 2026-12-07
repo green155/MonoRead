@@ -30,8 +30,20 @@ class FormatsDeviceTest {
                     val bmp = doc.render(0, 600, 1200)
                     val ink = inkRatio(bmp)
                     val toc = doc.toc()
+                    val textInfo = if (!doc.hasText) "text=no" else {
+                        // Text layer: page text, search for one of its words, select a word and a range.
+                        val words = doc.pageText(0).split(Regex("\\s+")).filter { it.length >= 5 && it.all(Char::isLetter) }
+                        val word = words.firstOrNull() ?: ""
+                        val hits = if (word.isEmpty()) emptyList() else doc.find(0, 600, 1200, word)
+                        val box = hits.firstOrNull()?.firstOrNull()
+                        val one = box?.let { doc.select(0, 600, 1200, (it.left + it.right) / 2, (it.top + it.bottom) / 2, (it.left + it.right) / 2, (it.top + it.bottom) / 2) }
+                        val range = box?.let { doc.select(0, 600, 1200, it.left + 1, (it.top + it.bottom) / 2, 590f, it.bottom + 60f) }
+                        if (word.isNotEmpty() && (hits.isEmpty() || one == null || !one.text.contains(word.take(3), ignoreCase = true)))
+                            error("text layer: word=$word hits=${hits.size} one=${one?.text}")
+                        "word=$word hits=${hits.size} one='${one?.text}' range=${range?.rects?.size}r '${range?.text?.take(50)}'"
+                    }
                     "fmt=${doc.format} reflow=${doc.isReflowable} pages=${doc.pageCount} title=${doc.title} " +
-                        "bmp=${bmp.width}x${bmp.height} ink=${"%.3f".format(ink)} toc=${toc.size} ${toc.take(2).map { it.title to it.page }}"
+                        "bmp=${bmp.width}x${bmp.height} ink=${"%.3f".format(ink)} toc=${toc.size} ${toc.take(2).map { it.title to it.page }} $textInfo"
                         .also { if (doc.pageCount < 1 || ink <= 0.0005) error("blank page: $it") }
                 }
             }

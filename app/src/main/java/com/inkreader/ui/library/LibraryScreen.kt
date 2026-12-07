@@ -6,6 +6,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.draw.clip
+import com.inkreader.settings.AnnotationStore
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -74,6 +79,7 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showSettings by remember { mutableStateOf(false) }
+    var toRemove by remember { mutableStateOf<RecentBook?>(null) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
@@ -101,30 +107,71 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
             if (settings.recentBooks.isEmpty()) {
                 Text(
                     "Пока пусто. Поддерживаются: EPUB, FB2, FB2.ZIP, MOBI, AZW3, PDF, XPS, DOCX, ODT, RTF, TXT, " +
-                        "HTML, Markdown, CBZ, CBR, CB7 и изображения.",
+                        "HTML, Markdown, CBZ, CBR, CB7, DjVu и изображения.",
                 )
             } else {
                 Text("Недавние", style = MaterialTheme.typography.titleMedium)
+                Text("Долгое нажатие на книгу убирает её из списка", style = MaterialTheme.typography.bodySmall)
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                    items(settings.recentBooks, key = { it.uri }) { book -> BookRow(book) { onOpen(book.uri) } }
+                    items(settings.recentBooks, key = { it.uri }) { book ->
+                        BookRow(book, onLongClick = { toRemove = book }) { onOpen(book.uri) }
+                    }
                 }
             }
         }
     }
 
     if (showSettings) SettingsDialog(settings, repo) { showSettings = false }
+    toRemove?.let { book ->
+        var withNotes by remember(book.uri) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { toRemove = null },
+            title = { Text("Убрать из списка?") },
+            text = {
+                Column {
+                    Text("«${book.title}» исчезнет из библиотеки. Сам файл останется на месте.")
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 12.dp)
+                            .toggleable(withNotes) { withNotes = it },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = withNotes, onCheckedChange = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Удалить и закладки с заметками")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val uri = book.uri
+                    toRemove = null
+                    scope.launch {
+                        repo.removeBook(uri)
+                        withContext(Dispatchers.IO) {
+                            Covers.delete(context, uri)
+                            if (withNotes) AnnotationStore(context, uri).delete()
+                            // Give back the read permission unless notes are kept for reopening it later.
+                            if (withNotes) runCatching {
+                                context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                        }
+                    }
+                }) { Text("Убрать") }
+            },
+            dismissButton = { TextButton(onClick = { toRemove = null }) { Text("Отмена") } },
+        )
+    }
 }
 
 @Composable
-private fun BookRow(book: RecentBook, onClick: () -> Unit) {
+private fun BookRow(book: RecentBook, onLongClick: () -> Unit, onClick: () -> Unit) {
     val eink = LocalDisplayProfile.current == DisplayProfile.EINK
     val context = LocalContext.current
     val cover by produceState<android.graphics.Bitmap?>(null, book.uri) {
         value = withContext(Dispatchers.IO) { Covers.load(context, book.uri) }
     }
     Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().clip(CardDefaults.shape).combinedClickable(onLongClick = onLongClick, onClick = onClick),
         // E-ink: thin black frame instead of elevation shadow.
         border = if (eink) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
         elevation = if (eink) CardDefaults.cardElevation(0.dp) else CardDefaults.cardElevation(),

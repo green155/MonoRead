@@ -17,6 +17,8 @@ object Covers {
         return File(File(context.filesDir, "covers").apply { mkdirs() }, "$key.png")
     }
 
+    fun delete(context: Context, uri: String) { file(context, uri).delete() }
+
     fun exists(context: Context, uri: String) = file(context, uri).exists()
 
     fun load(context: Context, uri: String): Bitmap? =

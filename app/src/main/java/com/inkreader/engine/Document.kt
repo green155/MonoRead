@@ -5,6 +5,12 @@ import java.io.Closeable
 
 data class TocItem(val title: String, val page: Int, val level: Int)
 
+/** Axis-aligned rectangle in render pixels of a page rendered with the same width/height. */
+data class TextRect(val left: Float, val top: Float, val right: Float, val bottom: Float)
+
+/** Selected text and its line rectangles, in render pixels. */
+data class TextSelection(val text: String, val rects: List<TextRect>)
+
 /**
  * A document open for reading. Implementations are NOT required to be thread-safe
  * by callers: they synchronize internally.
@@ -26,4 +32,19 @@ interface Document : Closeable {
     fun render(index: Int, width: Int, height: Int): Bitmap
 
     fun toc(): List<TocItem> = emptyList()
+
+    /** Whether the page has a text layer (search, selection). */
+    val hasText: Boolean get() = false
+
+    /** Plain text of page [index] (empty for scans and images). */
+    fun pageText(index: Int): String = ""
+
+    /** Rectangles of every hit of [needle] on page [index] rendered at [width] x [height]. */
+    fun find(index: Int, width: Int, height: Int, needle: String): List<List<TextRect>> = emptyList()
+
+    /**
+     * Selects the text between two points of page [index] rendered at [width] x [height].
+     * The ends snap to whole words. Equal points select one word. Null if there is no text there.
+     */
+    fun select(index: Int, width: Int, height: Int, x0: Float, y0: Float, x1: Float, y1: Float): TextSelection? = null
 }

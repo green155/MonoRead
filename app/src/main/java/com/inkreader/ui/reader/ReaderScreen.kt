@@ -1,6 +1,29 @@
 package com.inkreader.ui.reader
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import com.inkreader.engine.TextRect
+import com.inkreader.engine.TextSelection
+import com.inkreader.settings.AnnotationStore
+import com.inkreader.settings.Annotations
+import com.inkreader.settings.Bookmark
+import com.inkreader.settings.Highlight
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlin.math.min
 import android.net.Uri
 import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
@@ -29,6 +52,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -134,6 +158,15 @@ fun ReaderScreen(
     }
 }
 
+private enum class Mark { HIGHLIGHT, NOTE, SEARCH }
+
+/** Rectangles drawn over a page, in render pixels. [id] is the highlight's id. */
+private data class Overlay(val rects: List<TextRect>, val mark: Mark, val id: String? = null)
+
+/** Saves are queued on one thread so they land in order. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val saveDispatcher = Dispatchers.IO.limitedParallelism(1)
+
 @Composable
 private fun Reader(
     doc: Document,
@@ -152,7 +185,7 @@ private fun Reader(
     val text = settings.text[profile] ?: TextSettings.default(profile)
     // Metadata title beats the file name ("Junkie" instead of "burroughs_junkie_1953.epub").
     val title = remember(uri) { doc.title ?: saved?.title ?: "" }
-    val toc by produceState(emptyList<TocItem>(), doc) { value = withContext(Dispatchers.Default) { doc.toc() } }
+    val toc by produceState<List<TocItem>?>(null, doc) { value = withContext(Dispatchers.Default) { doc.toc() } }
 
     var page by remember(uri) { mutableIntStateOf(0) }
     var pageCount by remember(uri) { mutableIntStateOf(doc.pageCount) }
@@ -160,22 +193,100 @@ private fun Reader(
     var layoutVersion by remember(uri) { mutableIntStateOf(0) }
     var direction by remember { mutableIntStateOf(1) }
     var menuVisible by remember { mutableStateOf(false) }
-    var tocVisible by remember { mutableStateOf(false) }
+    var bookTab by remember { mutableStateOf<Int?>(null) }   // open contents/bookmarks/notes dialog on this tab
     var flashBlack by remember { mutableStateOf(false) }
     var turnsSinceFull by remember { mutableIntStateOf(0) }
     var firstLayout by remember(uri) { mutableStateOf(true) }
 
+    // Bookmarks and highlights.
+    val store = remember(uri) { AnnotationStore(context, uri.toString()) }
+    var notes by remember(uri) { mutableStateOf(Annotations()) }
+    LaunchedEffect(uri) { notes = withContext(Dispatchers.IO) { store.load() } }
+    fun updateNotes(change: (Annotations) -> Annotations) {
+        val n = change(notes)
+        notes = n
+        scope.launch(saveDispatcher) { store.save(n) }
+    }
+
+    // Selection.
+    var selection by remember { mutableStateOf<TextSelection?>(null) }
+    var selecting by remember { mutableStateOf(false) }
+    var anchor by remember { mutableStateOf<Offset?>(null) }
+    var activeHighlight by remember { mutableStateOf<Highlight?>(null) }
+    var noteFor by remember { mutableStateOf<Pair<Highlight, Boolean>?>(null) } // highlight, isNew
+    val selRequests = remember(doc) { MutableStateFlow<Pair<Offset, Offset>?>(null) }
+
+    // Search.
+    var searchOpen by remember { mutableStateOf(false) }
+    var query by remember(uri) { mutableStateOf("") }
+    val results = remember(uri) { mutableStateListOf<SearchResult>() }
+    var searchRunning by remember { mutableStateOf(false) }
+    var scanned by remember { mutableIntStateOf(0) }
+    var hitIndex by remember(uri) { mutableIntStateOf(-1) }   // >= 0: search bar shown, hits drawn
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+
     fun progressOf(p: Int, count: Int) = if (count <= 1) 0f else p.toFloat() / (count - 1)
+    fun pageOf(p: Int, progress: Float) =
+        (if (doc.isReflowable) (progress * (pageCount - 1)).roundToInt() else p).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+
+    fun clearSelection() { selection = null; activeHighlight = null; anchor = null; selecting = false }
 
     fun goTo(target: Int) {
         val t = target.coerceIn(0, pageCount - 1)
         if (t == page) return
         direction = if (t > page) 1 else -1
+        clearSelection()
         page = t
+    }
+
+    fun runSearch(q: String) {
+        searchJob?.cancel()
+        query = q.trim()
+        results.clear(); hitIndex = -1; scanned = 0
+        if (query.isEmpty()) return
+        val needle = query.lowercase()
+        val total = pageCount
+        searchJob = scope.launch {
+            searchRunning = true
+            try {
+                for (i in 0 until total) {
+                    val pageText = withContext(Dispatchers.Default) { doc.pageText(i) }.replace(WS, " ")
+                    val lower = pageText.lowercase()
+                    var at = lower.indexOf(needle)
+                    while (at >= 0 && results.size < SEARCH_LIMIT) {
+                        val from = (at - 40).coerceIn(0, pageText.length)
+                        val to = (at + needle.length + 60).coerceIn(from, pageText.length)
+                        results += SearchResult(i, (if (from > 0) "…" else "") + pageText.substring(from, to) + (if (to < pageText.length) "…" else ""))
+                        at = lower.indexOf(needle, at + needle.length)
+                    }
+                    scanned = i + 1
+                    if (results.size >= SEARCH_LIMIT) break
+                }
+            } finally { searchRunning = false }
+        }
+    }
+
+    val bookmarkHere = notes.bookmarks.firstOrNull { pageOf(it.page, it.progress) == page }
+    fun toggleBookmark() {
+        if (bookmarkHere != null) { updateNotes { it.copy(bookmarks = it.bookmarks - bookmarkHere) }; return }
+        val p = page
+        scope.launch {
+            val snippet = withContext(Dispatchers.Default) { runCatching { doc.pageText(p) }.getOrDefault("") }
+                .replace(WS, " ").trim().take(120)
+            updateNotes { it.copy(bookmarks = it.bookmarks + Bookmark(page = p, progress = progressOf(p, pageCount), snippet = snippet)) }
+        }
     }
 
     LaunchedEffect(doc) {
         PageKeys.commands.collect { cmd -> if (cmd == PageCommand.NEXT) goTo(page + 1) else goTo(page - 1) }
+    }
+
+    BackHandler(enabled = selection != null || activeHighlight != null || menuVisible || hitIndex >= 0) {
+        when {
+            selection != null || activeHighlight != null -> clearSelection()
+            menuVisible -> menuVisible = false
+            else -> hitIndex = -1
+        }
     }
 
     // Remember position + e-ink refresh policy on every page change.
@@ -208,8 +319,10 @@ private fun Reader(
         }
     }
 
-    LaunchedEffect(menuVisible || tocVisible) {
-        if (profile == DisplayProfile.EINK) eink.fastMode(view, menuVisible || tocVisible)
+    // Fast e-ink mode for menus and while dragging a selection.
+    val fast = menuVisible || bookTab != null || searchOpen || selecting
+    LaunchedEffect(fast) {
+        if (profile == DisplayProfile.EINK) eink.fastMode(view, fast)
     }
 
     val margin = if (doc.isReflowable) text.marginDp.dp else 0.dp
@@ -234,9 +347,13 @@ private fun Reader(
                 doc.isReflowable -> (saved.progress * (count - 1)).roundToInt()
                 else -> saved.page
             }.coerceIn(0, count - 1)
+            val relayout = !firstLayout
             firstLayout = false
+            clearSelection()
             layoutVersion++
             ready = true
+            // Page numbers moved: search again so results point at the right pages.
+            if (relayout && doc.isReflowable && query.isNotEmpty()) runSearch(query)
             if (!Covers.exists(context, uri.toString())) withContext(Dispatchers.Default) { Covers.save(context, uri.toString(), doc) }
         }
 
@@ -249,11 +366,57 @@ private fun Reader(
             for (n in listOf(page + 1, page - 1)) if (n in 0 until pageCount && cache.get(n) == null) runCatching { bitmapFor(n) }
         }
 
+        // Highlights and search hits of the current page. Highlights are found by their text.
+        var overlays by remember { mutableStateOf(-1 to emptyList<Overlay>()) }
+        val showHits = hitIndex >= 0
+        LaunchedEffect(page, layoutVersion, ready, notes.highlights, showHits, query) {
+            if (!ready || !doc.hasText) { overlays = page to emptyList(); return@LaunchedEffect }
+            val p = page
+            val near = notes.highlights.filter { h ->
+                val hp = pageOf(h.page, h.progress)
+                if (doc.isReflowable) abs(hp - p) <= 2 else hp == p
+            }
+            val list = withContext(Dispatchers.Default) {
+                buildList {
+                    for (h in near) {
+                        val r = runCatching { locate(doc, p, wPx, hPx, h.text) }.getOrDefault(emptyList())
+                        if (r.isNotEmpty()) add(Overlay(r, if (h.note.isBlank()) Mark.HIGHLIGHT else Mark.NOTE, h.id))
+                    }
+                    if (showHits) runCatching { doc.find(p, wPx, hPx, query) }.getOrDefault(emptyList())
+                        .forEach { add(Overlay(it, Mark.SEARCH)) }
+                }
+            }
+            overlays = p to list
+        }
+        val pageOverlays = if (overlays.first == page) overlays.second else emptyList()
+
+        // Selection requests are conflated: while the finger moves only the latest one is computed.
+        LaunchedEffect(doc, page, layoutVersion) {
+            selRequests.value = null
+            selRequests.filterNotNull().collect { (a, b) ->
+                val r = withContext(Dispatchers.Default) { runCatching { doc.select(page, wPx, hPx, a.x, a.y, b.x, b.y) }.getOrNull() }
+                if (r != null && anchor != null) selection = r
+            }
+        }
+
+        var boxSize by remember { mutableStateOf(IntSize.Zero) }
+        fun toBitmap(p: Offset): Offset? {
+            val bmp = cache.get(page) ?: return null
+            if (boxSize.width == 0 || boxSize.height == 0) return null
+            val s = min(boxSize.width / bmp.width.toFloat(), boxSize.height / bmp.height.toFloat())
+            val ox = (boxSize.width - bmp.width * s) / 2
+            val oy = (boxSize.height - bmp.height * s) / 2
+            return Offset((p.x - ox) / s, (p.y - oy) / s)
+        }
+
         val gestures = Modifier
             .pointerInput(doc) {
-                detectTapGestures { pos ->
+                detectTapGestures(
+                    onLongPress = {},   // long press belongs to text selection, never a page turn
+                ) { pos ->
                     val third = size.width / 3f
                     when {
+                        selection != null || activeHighlight != null -> clearSelection()
                         menuVisible -> menuVisible = false
                         pos.x < third -> goTo(page - 1)
                         pos.x > 2 * third -> goTo(page + 1)
@@ -266,13 +429,46 @@ private fun Reader(
                     var dx = 0f
                     detectHorizontalDragGestures(
                         onDragStart = { dx = 0f },
-                        onDragEnd = { if (abs(dx) > 80) goTo(if (dx < 0) page + 1 else page - 1) },
+                        onDragEnd = { if (abs(dx) > 80 && !selecting && selection == null) goTo(if (dx < 0) page + 1 else page - 1) },
                     ) { _, d -> dx += d }
                 } else Modifier
             )
 
+        val pageOverlaysRef = rememberUpdatedState(pageOverlays)
+        val selectGestures = if (!doc.hasText) Modifier else Modifier.pointerInput(doc, layoutVersion) {
+            detectDragGesturesAfterLongPress(
+                onDragStart = start@{ pos ->
+                    val b = toBitmap(pos) ?: return@start
+                    menuVisible = false
+                    val hitId = pageOverlaysRef.value.firstOrNull { o ->
+                        o.id != null && o.rects.any { r -> b.x in r.left..r.right && b.y in r.top..r.bottom }
+                    }?.id
+                    val hit = hitId?.let { id -> notes.highlights.firstOrNull { it.id == id } }
+                    if (hit != null) {
+                        clearSelection(); activeHighlight = hit
+                        return@start
+                    }
+                    clearSelection()
+                    anchor = b; selecting = true
+                    selRequests.value = b to b
+                },
+                onDrag = drag@{ change, _ ->
+                    val a = anchor ?: return@drag
+                    toBitmap(change.position)?.let { selRequests.value = a to it }
+                    change.consume()
+                },
+                onDragEnd = { selecting = false },
+                onDragCancel = { selecting = false },
+            )
+        }
+
         Column(Modifier.fillMaxSize().then(gestures)) {
-            Box(Modifier.weight(1f).fillMaxWidth().padding(margin), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.weight(1f).fillMaxWidth().padding(margin)
+                    .onSizeChanged { boxSize = it }
+                    .then(selectGestures),
+                contentAlignment = Alignment.Center,
+            ) {
                 if (ready) {
                     if (profile == DisplayProfile.COLOR) {
                         AnimatedContent(
@@ -282,17 +478,62 @@ private fun Reader(
                             },
                             label = "page",
                         ) { (p, _) ->
-                            Box(Modifier.fillMaxSize().background(colors.background)) { PageImage(p, layoutVersion, colors, ::bitmapFor) }
+                            Box(Modifier.fillMaxSize().background(colors.background)) {
+                                PageImage(p, layoutVersion, colors, profile,
+                                    if (p == page) pageOverlays else emptyList(), if (p == page) selection else null, ::bitmapFor)
+                            }
                         }
                     } else {
-                        PageImage(page, layoutVersion, colors, ::bitmapFor)
+                        PageImage(page, layoutVersion, colors, profile, pageOverlays, selection, ::bitmapFor)
                     }
+                    if (bookmarkHere != null) Icon(
+                        BookIcons.Bookmark, "Закладка",
+                        tint = if (profile == DisplayProfile.COLOR) Color(0xFFD32F2F) else colors.ink,
+                        modifier = Modifier.align(Alignment.TopEnd).offset(y = (-4).dp).size(28.dp),
+                    )
                 }
             }
             if (ready) Footer(
-                chapter = toc.lastOrNull { it.page in 0..page }?.title ?: title,
+                chapter = toc?.lastOrNull { it.page in 0..page }?.title ?: title,
                 page = page, count = pageCount, colors = colors,
                 modifier = Modifier.height(footer).padding(horizontal = margin.coerceAtLeast(12.dp)),
+            )
+        }
+
+        if (hitIndex >= 0 && !menuVisible) SearchBar(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+            query, hitIndex, results.size,
+            onPrev = { hitIndex = (hitIndex - 1).coerceAtLeast(0); goTo(results[hitIndex].page) },
+            onNext = { hitIndex = (hitIndex + 1).coerceAtMost(results.size - 1); goTo(results[hitIndex].page) },
+            onList = { searchOpen = true },
+            onClose = { hitIndex = -1 },
+        )
+
+        // Action bar: at the bottom, or at the top when the selection is in the lower half.
+        val sel = selection
+        val barAtTop = sel != null && (sel.rects.lastOrNull()?.bottom ?: 0f) > hPx * 0.6f
+        val barModifier = Modifier.align(if (barAtTop) Alignment.TopCenter else Alignment.BottomCenter).fillMaxWidth()
+        if (sel != null && !selecting) SelectionBar(
+            barModifier,
+            onCopy = { TextActions.copy(context, sel.text); clearSelection() },
+            onHighlight = {
+                updateNotes { it.copy(highlights = it.highlights + Highlight(text = sel.text, page = page, progress = progressOf(page, pageCount))) }
+                clearSelection()
+            },
+            onNote = {
+                noteFor = Highlight(text = sel.text, page = page, progress = progressOf(page, pageCount)) to true
+                clearSelection()
+            },
+            onTranslate = { TextActions.translate(context, sel.text); clearSelection() },
+            onShare = { TextActions.share(context, "«${sel.text}»\n— $title"); clearSelection() },
+        )
+        activeHighlight?.let { h ->
+            HighlightBar(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth(), h.note.isNotBlank(),
+                onNote = { noteFor = h to false; clearSelection() },
+                onCopy = { TextActions.copy(context, h.text); clearSelection() },
+                onTranslate = { TextActions.translate(context, h.text); clearSelection() },
+                onDelete = { updateNotes { a -> a.copy(highlights = a.highlights.filter { it.id != h.id }) }; clearSelection() },
             )
         }
 
@@ -304,28 +545,121 @@ private fun Reader(
             text = text,
             profile = profile,
             onText = { t -> scope.launch { repo.setText(profile, t) } },
-            onToc = { menuVisible = false; tocVisible = true },
+            hasText = doc.hasText,
+            bookmarked = bookmarkHere != null,
+            onToc = { menuVisible = false; bookTab = 0 },
+            onSearch = { menuVisible = false; searchOpen = true },
+            onBookmark = ::toggleBookmark,
             onClose = onClose,
             goTo = ::goTo,
         )
-        if (tocVisible) TocDialog(doc, page, onDismiss = { tocVisible = false }) { goTo(it); tocVisible = false }
+        bookTab?.let { tab ->
+            BookDialog(
+                toc = toc, bookmarks = notes.bookmarks, highlights = notes.highlights,
+                currentPage = page, pageOf = ::pageOf, initialTab = tab,
+                onPick = { goTo(it); bookTab = null },
+                onDeleteBookmark = { b -> updateNotes { a -> a.copy(bookmarks = a.bookmarks.filter { it.id != b.id }) } },
+                onDeleteHighlight = { h -> updateNotes { a -> a.copy(highlights = a.highlights.filter { it.id != h.id }) } },
+                onEditNote = { h -> noteFor = h to false },
+                onDismiss = { bookTab = null },
+            )
+        }
+        if (searchOpen) SearchDialog(
+            query = query, results = results, running = searchRunning, scanned = scanned, total = pageCount,
+            onQuery = ::runSearch,
+            onPick = { p ->
+                hitIndex = results.indexOfFirst { it.page == p }.coerceAtLeast(0)
+                searchOpen = false; menuVisible = false
+                goTo(p)
+            },
+            onDismiss = { searchOpen = false },
+        )
+        noteFor?.let { (h, isNew) ->
+            NoteDialog(h.text, h.note, onDismiss = { noteFor = null }) { note ->
+                updateNotes { a ->
+                    if (isNew) a.copy(highlights = a.highlights + h.copy(note = note))
+                    else a.copy(highlights = a.highlights.map { if (it.id == h.id) it.copy(note = note) else it })
+                }
+                noteFor = null
+            }
+        }
         if (flashBlack) Box(Modifier.fillMaxSize().background(if (colors.dark) Color.White else Color.Black))
     }
 }
 
+private val WS = Regex("\\s+")
+
+/**
+ * Finds a stored highlight on a page by its text. A passage that runs over the page edge
+ * is matched by its first or last words and selected to the page end or from the page start.
+ */
+private fun locate(doc: Document, page: Int, w: Int, h: Int, text: String): List<TextRect> {
+    doc.find(page, w, h, text).firstOrNull()?.let { return it }
+    val words = text.split(' ').filter { it.isNotBlank() }
+    if (words.size < 4) return emptyList()
+    val n = min(4, words.size / 2)
+    doc.find(page, w, h, words.take(n).joinToString(" ")).lastOrNull()?.firstOrNull()?.let { b ->
+        return doc.select(page, w, h, b.left + 1, (b.top + b.bottom) / 2, w.toFloat(), h.toFloat())?.rects ?: emptyList()
+    }
+    doc.find(page, w, h, words.takeLast(n).joinToString(" ")).firstOrNull()?.lastOrNull()?.let { b ->
+        return doc.select(page, w, h, 0f, 0f, b.right - 1, (b.top + b.bottom) / 2)?.rects ?: emptyList()
+    }
+    return emptyList()
+}
+
 @Composable
-private fun PageImage(index: Int, version: Int, colors: PageColors, load: suspend (Int) -> Bitmap) {
+private fun PageImage(
+    index: Int,
+    version: Int,
+    colors: PageColors,
+    profile: DisplayProfile,
+    overlays: List<Overlay>,
+    selection: TextSelection?,
+    load: suspend (Int) -> Bitmap,
+) {
     val bmp by produceState<Result<Bitmap>?>(null, index, version) { value = runCatching { load(index) } }
     when (val r = bmp) {
         null -> {}
         else -> r.fold(
-            onSuccess = {
-                Image(it.asImageBitmap(), null, contentScale = ContentScale.Fit, colorFilter = colors.filter, modifier = Modifier.fillMaxSize())
+            onSuccess = { bitmap ->
+                Box(Modifier.fillMaxSize()) {
+                    Image(bitmap.asImageBitmap(), null, contentScale = ContentScale.Fit, colorFilter = colors.filter, modifier = Modifier.fillMaxSize())
+                    if (overlays.isNotEmpty() || selection != null) Canvas(Modifier.fillMaxSize()) {
+                        val s = min(size.width / bitmap.width, size.height / bitmap.height)
+                        val ox = (size.width - bitmap.width * s) / 2
+                        val oy = (size.height - bitmap.height * s) / 2
+                        val line = 2.dp.toPx()
+                        fun TextRect.topLeft() = Offset(ox + left * s, oy + top * s)
+                        fun TextRect.size() = Size((right - left) * s, (bottom - top) * s)
+                        fun TextRect.underline(color: Color, y: Float = 0f) = drawLine(
+                            color, Offset(ox + left * s, oy + bottom * s - y), Offset(ox + right * s, oy + bottom * s - y), line)
+                        val color = profile == DisplayProfile.COLOR
+                        for (o in overlays) for (b in o.rects) when (o.mark) {
+                            Mark.HIGHLIGHT, Mark.NOTE -> if (color) {
+                                drawRect(Color(0xFFFFD54F).copy(alpha = if (colors.dark) 0.35f else 0.45f), b.topLeft(), b.size())
+                                if (o.mark == Mark.NOTE) b.underline(Color(0xFFFF8F00))
+                            } else {
+                                // E-ink: underline instead of a grey fill; double for notes.
+                                b.underline(colors.ink)
+                                if (o.mark == Mark.NOTE) b.underline(colors.ink, line * 2)
+                            }
+                            Mark.SEARCH -> if (color) {
+                                drawRect(Color(0xFF4FC3F7).copy(alpha = 0.4f), b.topLeft(), b.size())
+                            } else drawRect(colors.ink, b.topLeft(), b.size(), style = Stroke(line))
+                        }
+                        // Selection: translucent blue on colour screens, inverted text on e-ink.
+                        selection?.rects?.forEach { b ->
+                            if (color) drawRect(Color(0xFF2196F3).copy(alpha = 0.3f), b.topLeft(), b.size())
+                            else drawRect(Color.White, b.topLeft(), b.size(), blendMode = BlendMode.Difference)
+                        }
+                    }
+                }
             },
             onFailure = { Text("Ошибка страницы ${index + 1}: ${it.message}") },
         )
     }
 }
+
 
 @Composable
 private fun Footer(chapter: String, page: Int, count: Int, colors: PageColors, modifier: Modifier) {
@@ -353,7 +687,11 @@ private fun ReaderMenu(
     text: TextSettings,
     profile: DisplayProfile,
     onText: (TextSettings) -> Unit,
+    hasText: Boolean,
+    bookmarked: Boolean,
     onToc: () -> Unit,
+    onSearch: () -> Unit,
+    onBookmark: () -> Unit,
     onClose: () -> Unit,
     goTo: (Int) -> Unit,
 ) {
@@ -364,7 +702,12 @@ private fun ReaderMenu(
                     IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Библиотека") }
                     Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    IconButton(onClick = onToc) { Icon(Icons.AutoMirrored.Filled.List, "Оглавление") }
+                    if (hasText) IconButton(onClick = onSearch) { Icon(Icons.Filled.Search, "Поиск") }
+                    IconButton(onClick = onBookmark) {
+                        Icon(if (bookmarked) BookIcons.Bookmark else BookIcons.BookmarkBorder,
+                            if (bookmarked) "Убрать закладку" else "Добавить закладку")
+                    }
+                    IconButton(onClick = onToc) { Icon(Icons.AutoMirrored.Filled.List, "Оглавление, закладки, заметки") }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             }
@@ -424,41 +767,4 @@ private fun Stepper(label: String, value: String, onMinus: () -> Unit, onPlus: (
         Text(value, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
         OutlinedButton(onClick = onPlus) { Text("+") }
     }
-}
-
-@Composable
-private fun TocDialog(doc: Document, current: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
-    val items by produceState<List<TocItem>?>(null, doc) { value = withContext(Dispatchers.Default) { doc.toc() } }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
-        title = { Text("Оглавление") },
-        text = {
-            val list = items
-            when {
-                list == null -> Text("Загрузка…")
-                list.isEmpty() -> Text("В книге нет оглавления")
-                else -> {
-                    // Highlight the chapter we are in and start scrolled to it.
-                    val currentIdx = list.indexOfLast { it.page in 0..current }.coerceAtLeast(0)
-                    val state = rememberLazyListState(initialFirstVisibleItemIndex = (currentIdx - 3).coerceAtLeast(0))
-                    LazyColumn(state = state, modifier = Modifier.heightIn(max = 480.dp)) {
-                        itemsIndexed(list) { i, item ->
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clickable(enabled = item.page >= 0) { onPick(item.page) }
-                                    .padding(start = (item.level * 16).dp, top = 10.dp, bottom = 10.dp),
-                            ) {
-                                Text(
-                                    item.title, modifier = Modifier.weight(1f),
-                                    fontWeight = if (i == currentIdx) FontWeight.Bold else FontWeight.Normal,
-                                )
-                                if (item.page >= 0) Text("${item.page + 1}", modifier = Modifier.padding(start = 8.dp))
-                            }
-                        }
-                    }
-                }
-            }
-        },
-    )
 }

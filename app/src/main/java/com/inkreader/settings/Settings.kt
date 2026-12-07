@@ -95,6 +95,11 @@ class SettingsRepository(private val context: Context) {
         p[K.recent] = encodeRecent((listOf(existing) + list.filter { it.uri != uri }).take(MAX_RECENT))
     }
 
+    /** Removes a book from the recent list (the file itself is not touched). */
+    suspend fun removeBook(uri: String) = context.dataStore.edit { p ->
+        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).filter { it.uri != uri })
+    }
+
     private fun encodeRecent(list: List<RecentBook>): String = org.json.JSONArray().apply {
         list.forEach { b ->
             put(org.json.JSONObject().apply {
