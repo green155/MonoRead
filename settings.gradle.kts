@@ -3,7 +3,11 @@ pluginManagement {
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { google(); mavenCentral() }
+    repositories {
+        google()
+        mavenCentral()
+        maven("https://maven.ghostscript.com") { content { includeGroup("com.artifex.mupdf") } }
+    }
 }
 rootProject.name = "InkReader"
 include(":app")

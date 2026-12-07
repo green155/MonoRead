@@ -2,7 +2,6 @@ package com.inkreader.ui.library
 
 import android.content.Intent
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -48,13 +47,14 @@ import androidx.compose.ui.unit.dp
 import com.inkreader.display.DisplayDetector
 import com.inkreader.display.DisplayMode
 import com.inkreader.display.DisplayProfile
+import com.inkreader.engine.DocumentOpener
 import com.inkreader.settings.RecentBook
 import com.inkreader.settings.Settings
 import com.inkreader.settings.SettingsRepository
 import com.inkreader.ui.theme.LocalDisplayProfile
 import kotlinx.coroutines.launch
 
-private val SUPPORTED_MIME = arrayOf("application/pdf")
+private val SUPPORTED_MIME = arrayOf("*/*") // filtered by DocumentOpener; many book types have no reliable MIME
 
 @Composable
 fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String) -> Unit) {
@@ -67,9 +67,8 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
         runCatching {
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val title = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: uri.lastPathSegment ?: "Книга"
-        scope.launch { repo.touchBook(RecentBook(uri.toString(), title, 0)) }
+        val title = DocumentOpener.displayName(context, uri)
+        scope.launch { repo.touchBookIfNew(uri.toString(), title) }
         onOpen(uri.toString())
     }
 
@@ -87,7 +86,10 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
             }
             Spacer(Modifier.padding(8.dp))
             if (settings.recentBooks.isEmpty()) {
-                Text("Пока пусто. Откройте PDF; остальные форматы появятся с движком MuPDF.")
+                Text(
+                    "Пока пусто. Поддерживаются: EPUB, FB2, FB2.ZIP, MOBI, AZW3, PDF, XPS, DOCX, ODT, RTF, TXT, " +
+                        "HTML, Markdown, CBZ, CBR, CB7 и изображения.",
+                )
             } else {
                 Text("Недавние", style = MaterialTheme.typography.titleMedium)
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
@@ -112,7 +114,11 @@ private fun BookRow(book: RecentBook, onClick: () -> Unit) {
     ) {
         Column(Modifier.padding(16.dp)) {
             Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text("Стр. ${book.page + 1}", style = MaterialTheme.typography.bodySmall)
+            val fmt = com.inkreader.engine.BookFormat.fromName(book.title)?.label
+            Text(
+                listOfNotNull(fmt, if (book.progress > 0f) "${(book.progress * 100).toInt()}%" else "не начата").joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }

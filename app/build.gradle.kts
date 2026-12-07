@@ -13,7 +13,9 @@ android {
         minSdk = 30          // Boox Palma: Android 11
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.2.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
     buildTypes {
@@ -27,6 +29,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 kotlin {
@@ -45,4 +48,15 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("androidx.datastore:datastore-preferences:1.1.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+
+    // Book engines
+    implementation("com.artifex.mupdf:fitz:1.28.5")          // PDF, XPS, EPUB, FB2, MOBI, CBZ, TXT, HTML, MD, DOCX/XLSX/PPTX, images (AGPL)
+    implementation("com.github.junrar:junrar:7.6.1")         // CBR (RAR4)
+    implementation("org.apache.commons:commons-compress:1.28.0") // CB7
+    implementation("org.tukaani:xz:1.12")                    // LZMA for 7z
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("net.sf.kxml:kxml2:2.3.0")           // XmlPullParser on the JVM (Android ships its own)
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

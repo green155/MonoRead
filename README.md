@@ -9,9 +9,26 @@
 
 ## Статус (v0.1, в работе)
 - [x] Два режима экрана, e-ink контроллер (Onyx через SDK по рефлексии + запасной вариант с чёрной вспышкой)
-- [x] Открытие PDF (временно через встроенный `PdfRenderer`), недавние книги, позиция чтения
-- [x] Зоны тапа (лево/центр/право), кнопки громкости, меню со слайдером страниц
-- [ ] MuPDF (EPUB, FB2, MOBI, CBZ, XPS) и DjVuLibre
+- [x] Зоны тапа (лево/центр/право), кнопки громкости, меню со слайдером страниц, оглавление
+- [x] Размер шрифта и поля для «текучих» форматов, отдельно для e-ink и телефона; позиция сохраняется при смене шрифта
+- [x] Форматы (см. таблицу ниже)
+- [ ] DjVu (DjVuLibre через NDK)
+
+## Форматы
+| Формат | Чем открывается |
+|---|---|
+| PDF, XPS/OXPS | MuPDF |
+| EPUB, FB2, MOBI/PRC/AZW/AZW3 (без DRM) | MuPDF |
+| FB2.ZIP / FBZ | распаковка → MuPDF |
+| DOCX, XLSX, PPTX | MuPDF |
+| ODT | свой конвертер ODT → HTML → MuPDF (картинки из архива) |
+| RTF | свой конвертер RTF → HTML (кодировки `\ansicpg`, `\uN`) → MuPDF |
+| TXT, HTML, Markdown, SVG | MuPDF |
+| CBZ / CBT | MuPDF |
+| CBR (RAR4), CB7, ZIP с картинками | junrar / commons-compress → свой просмотрщик картинок |
+| PNG, JPG, TIFF / WEBP, GIF, BMP, HEIC | MuPDF / Android BitmapFactory |
+
+Формат определяется по расширению и по сигнатуре файла (переименованный PDF или ZIP с FB2 тоже откроются).
 - [ ] Room-библиотека, сканер папок, обложки
 
 План и архитектура: [docs/02-architecture.md](docs/02-architecture.md), обзор рынка: [docs/01-readers-research.md](docs/01-readers-research.md).
@@ -21,6 +38,11 @@
 ./gradlew assembleDebug
 ```
 APK: `app/build/outputs/apk/debug/app-debug.apk`. Нужны JDK 17+ и Android SDK (platform 36).
+
+## Тесты
+```bash
+./gradlew testDebugUnitTest          # конвертеры RTF/ODT, определение форматов
+```
 
 ## Лицензия
 AGPL-3.0 (из-за MuPDF).

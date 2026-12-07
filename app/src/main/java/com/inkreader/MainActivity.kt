@@ -5,6 +5,8 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
@@ -15,7 +17,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.inkreader.display.DisplayDetector
 import com.inkreader.display.EinkController
-import com.inkreader.settings.Settings
 import com.inkreader.ui.library.LibraryScreen
 import com.inkreader.ui.reader.PageCommand
 import com.inkreader.ui.reader.PageKeys
@@ -47,7 +48,6 @@ class MainActivity : ComponentActivity() {
                     BackHandler { openBook = null }
                     ReaderScreen(
                         uri = Uri.parse(book),
-                        startPage = s.startPageFor(book),
                         settings = s,
                         repo = repo,
                         onClose = { openBook = null },
@@ -63,7 +63,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) intent.data?.let { openedFromIntent.value = it.toString() }
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        val title = com.inkreader.engine.DocumentOpener.displayName(this, uri)
+        lifecycleScope.launch { (application as InkReaderApp).settings.touchBookIfNew(uri.toString(), title) }
+        openedFromIntent.value = uri.toString()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -81,5 +86,3 @@ class MainActivity : ComponentActivity() {
         return true
     }
 }
-
-private fun Settings.startPageFor(uri: String) = recentBooks.firstOrNull { it.uri == uri }?.page ?: 0
