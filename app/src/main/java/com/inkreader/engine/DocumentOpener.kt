@@ -74,7 +74,8 @@ object DocumentOpener {
             BookFormat.CB7 -> ImageArchiveDocument(SevenZImageSource(cacheCopy(context, uri, name)), format, base)
             BookFormat.ZIP -> ImageArchiveDocument(ZipImageSource(cacheCopy(context, uri, name)), BookFormat.CBZ, base)
 
-            BookFormat.DJVU -> throw UnsupportedFormatException("DjVu", "Поддержка DjVu появится в следующей версии.")
+            // DjVuLibre needs a path; a cache copy also covers content:// URIs from any app.
+            BookFormat.DJVU -> DjvuDocument.open(cacheCopy(context, uri, name).absolutePath, base)
         }
     }
 

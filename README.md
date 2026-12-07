@@ -12,7 +12,7 @@
 - [x] Зоны тапа (лево/центр/право), кнопки громкости, меню со слайдером страниц, оглавление
 - [x] Размер шрифта и поля для «текучих» форматов, отдельно для e-ink и телефона; позиция сохраняется при смене шрифта
 - [x] Форматы (см. таблицу ниже)
-- [ ] DjVu (DjVuLibre через NDK)
+- [x] DjVu (DjVuLibre через NDK, своя JNI-обёртка)
 
 ## Форматы
 | Формат | Чем открывается |
@@ -26,6 +26,7 @@
 | TXT, HTML, Markdown, SVG | MuPDF |
 | CBZ / CBT | MuPDF |
 | CBR (RAR4), CB7, ZIP с картинками | junrar / commons-compress → свой просмотрщик картинок |
+| DjVu | DjVuLibre (C++, собирается через NDK из `app/src/main/cpp`) |
 | PNG, JPG, TIFF / WEBP, GIF, BMP, HEIC | MuPDF / Android BitmapFactory |
 
 Формат определяется по расширению и по сигнатуре файла (переименованный PDF или ZIP с FB2 тоже откроются).
@@ -37,7 +38,7 @@
 ```bash
 ./gradlew assembleDebug
 ```
-APK: `app/build/outputs/apk/debug/app-debug.apk`. Нужны JDK 17+ и Android SDK (platform 36).
+APK: `app/build/outputs/apk/debug/app-debug.apk`. Нужны JDK 17+, Android SDK (platform 36), NDK 28.2 и CMake 3.31 (ставятся через sdkmanager).
 
 ## Тесты
 ```bash
