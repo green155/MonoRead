@@ -1,0 +1,9 @@
+<resources>
+    <!-- Window theme only; all UI is Compose. No window animations (matters on e-ink). -->
+    <style name="Theme.InkReader" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:statusBarColor">@android:color/white</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>
