@@ -44,6 +44,13 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`. Нужны JDK 17+, Android SD
 ```bash
 ./gradlew testDebugUnitTest          # конвертеры RTF/ODT, определение форматов
 ```
+Проверка всех форматов на устройстве или эмуляторе (книги генерирует `tools/make_sample_books.py`, нужны `pymupdf` и `py7zr`; DjVu делается утилитами `djvulibre-bin`):
+```bash
+python3 tools/make_sample_books.py books
+adb push books /data/local/tmp/
+./gradlew installDebug installDebugAndroidTest
+adb shell am instrument -w -e books "$(ls books | paste -sd,)" com.inkreader.test/androidx.test.runner.AndroidJUnitRunner
+```
 
 ## Лицензия
 AGPL-3.0 (из-за MuPDF).

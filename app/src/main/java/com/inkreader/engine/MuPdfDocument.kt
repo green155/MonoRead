@@ -1,7 +1,6 @@
 package com.inkreader.engine
 
 import android.graphics.Bitmap
-import com.artifex.mupdf.fitz.Archive
 import com.artifex.mupdf.fitz.Outline
 import com.artifex.mupdf.fitz.SeekableInputStream
 import com.artifex.mupdf.fitz.android.AndroidDrawDevice
@@ -66,16 +65,28 @@ class MuPdfDocument private constructor(
     }
 
     companion object {
+        /**
+         * The reader controls margins itself (per display profile), so MuPDF's built-in
+         * page/body margins are removed; paragraphs are justified like in printed books.
+         */
+        private const val USER_CSS = """
+            @page { margin: 0 !important; }
+            html, body { margin: 0 !important; padding: 0 !important; }
+            p { text-align: justify; }
+        """
+
+        init {
+            com.artifex.mupdf.fitz.Context.setUserCSS(USER_CSS)
+            com.artifex.mupdf.fitz.Context.useDocumentCSS(true)
+        }
+
         /** [magic] is a file name or MIME type MuPDF uses to pick its handler, e.g. "book.epub". */
         fun open(stream: SeekableInputStream, magic: String, format: BookFormat, onClose: () -> Unit = {}): MuPdfDocument =
             wrap(FitzDocument.openDocument(stream, magic), format, onClose)
 
-        fun open(bytes: ByteArray, magic: String, format: BookFormat, archive: Archive? = null): MuPdfDocument =
-            wrap(
-                if (archive != null) FitzDocument.openDocument(bytes, magic, archive)
-                else FitzDocument.openDocument(bytes, magic),
-                format, {},
-            )
+        // Note: the (bytes, magic, Archive) overload aborts in MuPDF 1.28's JNI; don't use it.
+        fun open(bytes: ByteArray, magic: String, format: BookFormat): MuPdfDocument =
+            wrap(FitzDocument.openDocument(bytes, magic), format, {})
 
         fun open(path: String, format: BookFormat): MuPdfDocument =
             wrap(FitzDocument.openDocument(path), format, {})

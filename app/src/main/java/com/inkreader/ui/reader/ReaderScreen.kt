@@ -319,9 +319,9 @@ private fun ReaderMenu(
                     valueRange = 0f..(count - 1).toFloat(),
                 )
                 if (reflowable) {
-                    Stepper("Шрифт", "${text.fontSizePt.roundToInt()} pt",
-                        onMinus = { onText(text.copy(fontSizePt = text.fontSizePt - 1)) },
-                        onPlus = { onText(text.copy(fontSizePt = text.fontSizePt + 1)) })
+                    Stepper("Шрифт", "%.1f pt".format(text.fontSizePt),
+                        onMinus = { onText(text.copy(fontSizePt = text.fontSizePt - 0.5f)) },
+                        onPlus = { onText(text.copy(fontSizePt = text.fontSizePt + 0.5f)) })
                     Stepper("Поля", "${text.marginDp} dp",
                         onMinus = { onText(text.copy(marginDp = text.marginDp - 4)) },
                         onPlus = { onText(text.copy(marginDp = text.marginDp + 4)) })

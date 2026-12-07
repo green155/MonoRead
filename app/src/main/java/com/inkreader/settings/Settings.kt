@@ -25,8 +25,8 @@ data class Settings(
 data class TextSettings(val fontSizePt: Float, val marginDp: Int) {
     companion object {
         fun default(p: DisplayProfile) = when (p) {
-            DisplayProfile.EINK -> TextSettings(fontSizePt = 10f, marginDp = 12)
-            DisplayProfile.COLOR -> TextSettings(fontSizePt = 10f, marginDp = 16)
+            DisplayProfile.EINK -> TextSettings(fontSizePt = 8f, marginDp = 12)
+            DisplayProfile.COLOR -> TextSettings(fontSizePt = 7f, marginDp = 16)
         }
     }
 }
@@ -63,7 +63,7 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it[K.fullRefreshEvery] = n.coerceIn(0, 50) }
 
     suspend fun setText(profile: DisplayProfile, t: TextSettings) = context.dataStore.edit {
-        it[K.fontSize(profile)] = t.fontSizePt.coerceIn(5f, 30f)
+        it[K.fontSize(profile)] = t.fontSizePt.coerceIn(4f, 24f)
         it[K.margin(profile)] = t.marginDp.coerceIn(0, 64)
     }
 

@@ -3,7 +3,6 @@ package com.inkreader.engine
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
-import com.artifex.mupdf.fitz.Archive
 import com.inkreader.engine.convert.OdtToHtml
 import com.inkreader.engine.convert.RtfToHtml
 import java.io.File
@@ -62,10 +61,10 @@ object DocumentOpener {
                 val file = cacheCopy(context, uri, name)
                 val html = ZipFile(file).use { z ->
                     val e = z.getEntry("content.xml") ?: error("Повреждённый ODT: нет content.xml")
-                    z.getInputStream(e).use { OdtToHtml.convert(it, base) }
+                    val image = { href: String -> z.getEntry(href)?.let { pic -> z.getInputStream(pic).use { it.readBytes() } } }
+                    z.getInputStream(e).use { OdtToHtml.convert(it, base, image) }
                 }
-                // The ODT zip itself serves the images referenced from the HTML.
-                MuPdfDocument.open(html.toByteArray(), "book.html", format, Archive(file.absolutePath))
+                MuPdfDocument.open(html.toByteArray(), "book.html", format)
             }
 
             BookFormat.RTF -> MuPdfDocument.open(RtfToHtml.convert(readAll(context, uri), base).toByteArray(), "book.html", format)

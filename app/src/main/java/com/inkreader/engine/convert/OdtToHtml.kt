@@ -16,7 +16,8 @@ object OdtToHtml {
     private const val TABLE = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
     private const val XLINK = "http://www.w3.org/1999/xlink"
 
-    fun convert(contentXml: InputStream, title: String?): String {
+    /** [image] returns the bytes of a picture referenced from the document (e.g. "Pictures/1.png"), or null. */
+    fun convert(contentXml: InputStream, title: String?, image: (String) -> ByteArray? = { null }): String {
         val p = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }.newPullParser()
         p.setInput(contentXml, "UTF-8")
 
@@ -67,8 +68,11 @@ object OdtToHtml {
                         ns == TABLE && name == "table-row" -> "<tr>" to "</tr>"
                         ns == TABLE && name == "table-cell" -> "<td>" to "</td>"
                         ns == DRAW && name == "image" -> {
+                            // Embedded as data: URI so MuPDF needs no archive to resolve it.
                             val href = p.getAttributeValue(XLINK, "href")
-                            if (href != null) "<img src=\"".plus(StringBuilder().appendEscaped(href)).plus("\"/>") to "" else "" to ""
+                            val bytes = href?.let(image)
+                            if (bytes != null) "<img src=\"data:${mimeOf(href)};base64,${java.util.Base64.getEncoder().encodeToString(bytes)}\"/>" to ""
+                            else "" to ""
                         }
                         else -> null
                     }
@@ -83,5 +87,13 @@ object OdtToHtml {
             }
         }
         return htmlDocument(title, out.toString())
+    }
+
+    private fun mimeOf(name: String) = when (name.substringAfterLast('.').lowercase()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "gif" -> "image/gif"
+        "svg" -> "image/svg+xml"
+        "bmp" -> "image/bmp"
+        else -> "image/png"
     }
 }
