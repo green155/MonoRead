@@ -60,6 +60,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.layout.height
 import androidx.core.view.WindowCompat
@@ -399,11 +401,17 @@ private fun ThemeRow(current: PageTheme, profile: DisplayProfile, onPick: (PageT
         add(PageTheme.AUTO to "Авто"); add(PageTheme.DAY to "День"); add(PageTheme.NIGHT to "Ночь")
         if (profile == DisplayProfile.COLOR) add(PageTheme.SEPIA to "Сепия")
     }
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
-        Text("Тема", modifier = Modifier.width(72.dp))
-        options.forEach { (t, label) ->
-            FilterChip(selected = current == t, onClick = { onPick(t) }, label = { Text(label) },
-                modifier = Modifier.padding(end = 6.dp))
+    // Label on its own line, then equal-width chips: four Russian labels don't fit next to a label on a phone.
+    Column(Modifier.padding(vertical = 2.dp)) {
+        Text("Тема")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            options.forEach { (t, label) ->
+                FilterChip(
+                    selected = current == t, onClick = { onPick(t) },
+                    label = { Text(label, maxLines = 1, softWrap = false, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }
