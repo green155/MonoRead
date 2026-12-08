@@ -9,6 +9,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.datastore.preferences.core.floatPreferencesKey
 import com.inkreader.display.DisplayMode
 import com.inkreader.display.DisplayProfile
+import com.inkreader.sync.Device
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -26,6 +27,8 @@ data class Settings(
     val translateTo: String = "ru",
     /** Folders (document tree URIs) scanned for books. */
     val folders: List<String> = emptyList(),
+    /** The shared sync file (a document in Google Drive or another cloud app), or null. */
+    val syncUri: String? = null,
 ) {
     /** Last opened books, newest first. */
     val recent: List<RecentBook> get() = library.filter { it.opened > 0 }.sortedByDescending { it.opened }.take(RECENT_COUNT)
@@ -59,6 +62,12 @@ data class RecentBook(
     val opened: Long = 0,
     val added: Long = 0,
     val scanned: Boolean = false,
+    /** Content fingerprint: the same book on another device has the same one. */
+    val fp: String? = null,
+    /** When the position last changed, and on which device (for sync). */
+    val posAt: Long = 0,
+    val posDevice: String = "",
+    val posDeviceName: String = "",
 )
 
 class SettingsRepository(private val context: Context) {
@@ -70,6 +79,7 @@ class SettingsRepository(private val context: Context) {
         val folders = stringSetPreferencesKey("library_folders")
         /** Books removed by hand: a folder rescan doesn't bring them back. */
         val ignored = stringSetPreferencesKey("library_ignored")
+        val syncUri = stringPreferencesKey("sync_uri")
         fun fontSize(p: DisplayProfile) = floatPreferencesKey("font_size_${p.name}")
         fun margin(p: DisplayProfile) = intPreferencesKey("margin_${p.name}")
         fun theme(p: DisplayProfile) = stringPreferencesKey("theme_${p.name}")
@@ -82,6 +92,7 @@ class SettingsRepository(private val context: Context) {
             fullRefreshEvery = p[K.fullRefreshEvery] ?: 6,
             library = decodeRecent(p[K.recent]),
             folders = p[K.folders].orEmpty().sorted(),
+            syncUri = p[K.syncUri],
             translateTo = p[K.translateTo] ?: "ru",
             text = DisplayProfile.entries.associateWith { prof ->
                 val d = TextSettings.default(prof)
@@ -114,11 +125,18 @@ class SettingsRepository(private val context: Context) {
         val list = decodeRecent(p[K.recent])
         val old = list.firstOrNull { it.uri == book.uri }
         val now = System.currentTimeMillis()
+        // The sync position time moves only when the reader actually moved: merely opening a
+        // book on a stale device must not beat the newer position from the other one.
+        val moved = old == null || old.page != book.page || kotlin.math.abs(old.progress - book.progress) > 1e-4f
         val updated = book.copy(
             opened = now,
             added = old?.added?.takeIf { it > 0 } ?: now,
             scanned = true,
             author = book.author ?: old?.author,
+            fp = book.fp ?: old?.fp,
+            posAt = if (moved) now else old!!.posAt,
+            posDevice = if (moved) Device.id(context) else old!!.posDevice,
+            posDeviceName = if (moved) Device.name else old!!.posDeviceName,
         )
         p[K.recent] = encodeRecent(list.filter { it.uri != book.uri } + updated)
     }
@@ -147,6 +165,30 @@ class SettingsRepository(private val context: Context) {
         })
     }
 
+    suspend fun setFingerprint(uri: String, fp: String) = context.dataStore.edit { p ->
+        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).map { if (it.uri == uri) it.copy(fp = fp) else it })
+    }
+
+    /**
+     * Takes positions that are newer on another device. [positions]: fingerprint -> book from
+     * the sync file. The book also moves up in "recent" (it was read there).
+     */
+    suspend fun applySyncedPositions(positions: Map<String, RecentBook>) = context.dataStore.edit { p ->
+        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).map { b ->
+            val r = b.fp?.let { positions[it] }
+            if (r == null || r.posAt <= b.posAt) b
+            else b.copy(
+                progress = r.progress, page = r.page, posAt = r.posAt, posDevice = r.posDevice,
+                posDeviceName = r.posDeviceName, opened = maxOf(b.opened, r.posAt),
+                author = b.author ?: r.author,
+            )
+        })
+    }
+
+    suspend fun setSyncUri(uri: String?) = context.dataStore.edit {
+        if (uri == null) it.remove(K.syncUri) else it[K.syncUri] = uri
+    }
+
     /** Removes a book from the recent list only; it stays in the library. */
     suspend fun forgetRecent(uri: String) = context.dataStore.edit { p ->
         p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).map { if (it.uri == uri) it.copy(opened = 0) else it })
@@ -168,6 +210,8 @@ class SettingsRepository(private val context: Context) {
                 put("uri", b.uri); put("title", b.title); put("page", b.page)
                 put("progress", b.progress.toDouble()); b.author?.let { put("author", it) }
                 put("opened", b.opened); put("added", b.added); put("scanned", b.scanned)
+                b.fp?.let { put("fp", it) }
+                put("posAt", b.posAt); put("posDevice", b.posDevice); put("posDeviceName", b.posDeviceName)
             })
         }
     }.toString()
@@ -188,6 +232,10 @@ class SettingsRepository(private val context: Context) {
                     opened = if (legacy) legacyBase + 1000L * (arr.length() - i) else o.optLong("opened"),
                     added = if (legacy) legacyBase else o.optLong("added"),
                     scanned = if (legacy) true else o.optBoolean("scanned"),
+                    fp = o.optString("fp").takeIf { it.isNotBlank() },
+                    posAt = o.optLong("posAt"),
+                    posDevice = o.optString("posDevice"),
+                    posDeviceName = o.optString("posDeviceName"),
                 )
             }
         }.getOrDefault(emptyList())

@@ -403,6 +403,8 @@ private fun SettingsDialog(settings: Settings, repo: SettingsRepository, onDismi
                     OutlinedButton(onClick = { scope.launch { repo.setFullRefreshEvery(settings.fullRefreshEvery + 1) } }) { Text("+") }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                SyncSection(settings, repo)
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 Text("Папки библиотеки", style = MaterialTheme.typography.titleSmall)
                 if (settings.folders.isEmpty()) Text("Нет. Добавить: «+ Папка» в разделе «Библиотека».", style = MaterialTheme.typography.bodySmall)
                 settings.folders.forEach { tree ->
@@ -419,4 +421,64 @@ private fun SettingsDialog(settings: Settings, repo: SettingsRepository, onDismi
             }
         },
     )
+}
+
+/**
+ * Sync setup: one shared file, created on the first device ("Создать") and picked on the
+ * others ("Выбрать"), in Google Drive or any other cloud app the picker shows.
+ */
+@Composable
+private fun SyncSection(settings: Settings, repo: SettingsRepository) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val sync = remember { (context.applicationContext as InkReaderApp).sync }
+    val status by sync.status.collectAsState()
+
+    fun connect(uri: Uri?) {
+        uri ?: return
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        scope.launch { repo.setSyncUri(uri.toString()); sync.syncNow() }
+    }
+    val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { connect(it) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { connect(it) }
+
+    Text("Синхронизация", style = MaterialTheme.typography.titleSmall)
+    val file = settings.syncUri
+    if (file == null) {
+        Text(
+            "Позиция, закладки и заметки общие для телефона и Palma через один файл в облаке (Google Диск и т. п.). " +
+                "На первом устройстве создайте файл, на втором выберите этот же файл.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+            OutlinedButton(onClick = { create.launch("monoread-sync.json") }, modifier = Modifier.weight(1f)) { Text("Создать", maxLines = 1) }
+            OutlinedButton(onClick = { pick.launch(arrayOf("application/json", "application/octet-stream", "text/plain", "*/*")) }, modifier = Modifier.weight(1f)) { Text("Выбрать", maxLines = 1) }
+        }
+    } else {
+        val name = remember(file) { DocumentOpener.displayName(context, Uri.parse(file)) }
+        Text("Файл: $name", style = MaterialTheme.typography.bodyMedium)
+        val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
+        Text(
+            when {
+                status.running -> "Синхронизирую…"
+                status.error != null -> "Ошибка: ${status.error}"
+                status.lastOk > 0 -> "Синхронизировано в ${time.format(java.util.Date(status.lastOk))}"
+                else -> "Ещё не синхронизировано"
+            },
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+            OutlinedButton(onClick = { sync.syncSoon() }, enabled = !status.running, modifier = Modifier.weight(1f)) { Text("Сейчас", maxLines = 1) }
+            OutlinedButton(onClick = {
+                scope.launch {
+                    repo.setSyncUri(null)
+                    runCatching {
+                        context.contentResolver.releasePersistableUriPermission(Uri.parse(file), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    }
+                }
+            }, modifier = Modifier.weight(1f)) { Text("Отключить", maxLines = 1) }
+        }
+    }
 }

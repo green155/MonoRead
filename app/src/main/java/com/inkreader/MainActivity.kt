@@ -60,6 +60,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Sync when the app comes up (take the other device's progress) and when it goes away
+    // (screen off on the Palma, switching apps on the phone: hand over this device's progress).
+    override fun onStart() {
+        super.onStart()
+        (application as InkReaderApp).sync.syncSoon()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        (application as InkReaderApp).sync.syncSoon()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIntent(intent)

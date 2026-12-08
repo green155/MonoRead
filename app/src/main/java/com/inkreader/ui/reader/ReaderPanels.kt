@@ -451,6 +451,22 @@ fun FootnoteCard(modifier: Modifier, popup: LinkPopup, onGo: () -> Unit, onOpenU
     }
 }
 
+/** Another device is further in this book. */
+@Composable
+fun RemotePositionBar(modifier: Modifier, device: String, page: Int, percent: Int, onGo: () -> Unit, onClose: () -> Unit) {
+    Surface(modifier, color = MaterialTheme.colorScheme.surface) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+                TextButton(onClick = onGo, modifier = Modifier.weight(1f)) {
+                    Text("$device: стр. ${page + 1} ($percent%) — перейти", maxLines = 2)
+                }
+                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Остаться здесь") }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        }
+    }
+}
+
 /** "Back to page N" after following a link. */
 @Composable
 fun ReturnBar(modifier: Modifier, page: Int, onReturn: () -> Unit, onClose: () -> Unit) {

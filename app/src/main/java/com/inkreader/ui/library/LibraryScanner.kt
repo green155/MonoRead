@@ -71,6 +71,7 @@ class LibraryScanner(private val context: Context, private val repo: SettingsRep
         }
         // Marked scanned even if it failed (missing file, DRM): not retried on every start.
         repo.setScanned(uri, title, author)
+        com.inkreader.sync.BookId.of(context, Uri.parse(uri))?.let { repo.setFingerprint(uri, it) }
     }
 
     private companion object {

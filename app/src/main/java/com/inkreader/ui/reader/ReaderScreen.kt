@@ -21,6 +21,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import com.inkreader.engine.TextRect
 import com.inkreader.engine.PageLink
+import com.inkreader.InkReaderApp
+import com.inkreader.sync.BookId
+import com.inkreader.sync.Device
+import androidx.compose.runtime.collectAsState
 import com.inkreader.engine.TextSelection
 import com.inkreader.settings.AnnotationStore
 import com.inkreader.settings.Annotations
@@ -188,6 +192,7 @@ private fun Reader(
     val eink = LocalEink.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
+    val sync = remember { (context.applicationContext as InkReaderApp).sync }
     val text = settings.text[profile] ?: TextSettings.default(profile)
     // Metadata title beats the file name ("Junkie" instead of "burroughs_junkie_1953.epub").
     val title = remember(uri) { doc.title ?: saved?.title ?: "" }
@@ -207,11 +212,18 @@ private fun Reader(
     // Bookmarks and highlights.
     val store = remember(uri) { AnnotationStore(context, uri.toString()) }
     var notes by remember(uri) { mutableStateOf(Annotations()) }
-    LaunchedEffect(uri) { notes = withContext(Dispatchers.IO) { store.load() } }
+    // Reloaded after every sync: the other device may have added or removed notes.
+    val syncVersion by sync.version.collectAsState()
+    LaunchedEffect(uri, syncVersion) { notes = withContext(Dispatchers.IO) { store.load() } }
     fun updateNotes(change: (Annotations) -> Annotations) {
-        val n = change(notes)
-        notes = n
-        scope.launch(saveDispatcher) { store.save(n) }
+        notes = change(notes)
+        // Applied to the file's current content, so a sync that ran in between is kept.
+        scope.launch(saveDispatcher) {
+            val n = change(store.load())
+            store.save(n)
+            withContext(Dispatchers.Main) { notes = n }
+            sync.requestSync()
+        }
     }
 
     // Selection.
@@ -279,7 +291,7 @@ private fun Reader(
 
     val bookmarkHere = notes.bookmarks.firstOrNull { pageOf(it.page, it.progress) == page }
     fun toggleBookmark() {
-        if (bookmarkHere != null) { updateNotes { it.copy(bookmarks = it.bookmarks - bookmarkHere) }; return }
+        if (bookmarkHere != null) { updateNotes { it.removeBookmark(bookmarkHere.id) }; return }
         val p = page
         scope.launch {
             val snippet = withContext(Dispatchers.Default) { runCatching { doc.pageText(p) }.getOrDefault("") }
@@ -287,6 +299,19 @@ private fun Reader(
             updateNotes { it.copy(bookmarks = it.bookmarks + Bookmark(page = p, progress = progressOf(p, pageCount), snippet = snippet)) }
         }
     }
+
+    // Sync: this book's fingerprint links it to the same file on the other device; closing
+    // the book hands the position over at once.
+    LaunchedEffect(uri) {
+        if (settings.library.firstOrNull { it.uri == uri.toString() }?.fp == null) {
+            withContext(Dispatchers.IO) { BookId.of(context, uri) }?.let { repo.setFingerprint(uri.toString(), it) }
+        }
+    }
+    DisposableEffect(uri) { onDispose { sync.syncSoon() } }
+    val openedAt = remember(uri) { System.currentTimeMillis() }
+    var remoteDismissed by remember(uri) { mutableStateOf(0L) }
+    val entry = settings.library.firstOrNull { it.uri == uri.toString() }
+    val thisDevice = remember { Device.id(context) }
 
     LaunchedEffect(doc) {
         PageKeys.commands.collect { cmd -> if (cmd == PageCommand.NEXT) goTo(page + 1) else goTo(page - 1) }
@@ -305,6 +330,7 @@ private fun Reader(
     LaunchedEffect(page, ready) {
         if (!ready) return@LaunchedEffect
         repo.touchBook(RecentBook(uri.toString(), title, page, progressOf(page, pageCount), doc.author))
+        sync.requestSync()
         if (profile == DisplayProfile.EINK && settings.fullRefreshEvery > 0) {
             turnsSinceFull++
             if (turnsSinceFull >= settings.fullRefreshEvery) {
@@ -589,6 +615,19 @@ private fun Reader(
                 onClose = { linkPopup = null },
             )
         }
+        // The other device read further while this book was open here.
+        entry?.takeIf { e ->
+            ready && e.posDevice != thisDevice && e.posAt > openedAt && e.posAt > remoteDismissed &&
+                abs(pageOf(e.page, e.progress) - page) > 1 && hitIndex < 0 && !menuVisible
+        }?.let { e ->
+            val target = pageOf(e.page, e.progress)
+            RemotePositionBar(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                device = e.posDeviceName.ifBlank { "другом устройстве" }, page = target, percent = (e.progress * 100).roundToInt(),
+                onGo = { remoteDismissed = e.posAt; returnTo = page; goTo(target) },
+                onClose = { remoteDismissed = e.posAt },
+            )
+        }
         returnTo?.let { back ->
             if (hitIndex < 0 && !menuVisible && back != page) ReturnBar(
                 Modifier.align(Alignment.TopCenter).fillMaxWidth(), back,
@@ -602,7 +641,7 @@ private fun Reader(
                 onNote = { noteFor = h to false; clearSelection() },
                 onCopy = { TextActions.copy(context, h.text); clearSelection() },
                 onTranslate = { val t = h.text; clearSelection(); translating = t },
-                onDelete = { updateNotes { a -> a.copy(highlights = a.highlights.filter { it.id != h.id }) }; clearSelection() },
+                onDelete = { updateNotes { a -> a.removeHighlight(h.id) }; clearSelection() },
             )
         }
 
@@ -627,8 +666,8 @@ private fun Reader(
                 toc = toc, bookmarks = notes.bookmarks, highlights = notes.highlights,
                 currentPage = page, pageOf = ::pageOf, initialTab = tab,
                 onPick = { goTo(it); bookTab = null },
-                onDeleteBookmark = { b -> updateNotes { a -> a.copy(bookmarks = a.bookmarks.filter { it.id != b.id }) } },
-                onDeleteHighlight = { h -> updateNotes { a -> a.copy(highlights = a.highlights.filter { it.id != h.id }) } },
+                onDeleteBookmark = { b -> updateNotes { a -> a.removeBookmark(b.id) } },
+                onDeleteHighlight = { h -> updateNotes { a -> a.removeHighlight(h.id) } },
                 onEditNote = { h -> noteFor = h to false },
                 onDismiss = { bookTab = null },
             )
@@ -647,7 +686,7 @@ private fun Reader(
             NoteDialog(h.text, h.note, onDismiss = { noteFor = null }) { note ->
                 updateNotes { a ->
                     if (isNew) a.copy(highlights = a.highlights + h.copy(note = note))
-                    else a.copy(highlights = a.highlights.map { if (it.id == h.id) it.copy(note = note) else it })
+                    else a.setNote(h.id, note)
                 }
                 noteFor = null
             }
