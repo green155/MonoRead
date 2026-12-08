@@ -1,0 +1,110 @@
+package com.inkreader.ui.library
+
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import com.inkreader.engine.BookFormat
+import com.inkreader.engine.DocumentOpener
+import com.inkreader.settings.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Fills the library in the background: finds books in the chosen folders and reads each new
+ * book's title, author and cover. One book at a time, so it doesn't compete with reading.
+ */
+class LibraryScanner(private val context: Context, private val repo: SettingsRepository) {
+    /** "Reading books: 3 of 40", or null when idle. */
+    data class Progress(val done: Int, val total: Int, val stage: String)
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mutex = Mutex()
+    private var job: Job? = null
+    private val _progress = MutableStateFlow<Progress?>(null)
+    val progress: StateFlow<Progress?> = _progress
+
+    /** Rescans all folders, then reads metadata of every book not scanned yet. */
+    fun refresh() {
+        if (job?.isActive == true) return
+        job = scope.launch {
+            mutex.withLock {
+                try {
+                    val folders = repo.settings.first().folders
+                    for ((i, tree) in folders.withIndex()) {
+                        _progress.value = Progress(i, folders.size, "Ищу книги в папках")
+                        val found = runCatching { listBooks(Uri.parse(tree)) }.getOrDefault(emptyList())
+                        if (found.isNotEmpty()) repo.addBooks(found, fromFolder = true)
+                    }
+                    val todo = repo.settings.first().library.filter { !it.scanned }
+                    for ((i, book) in todo.withIndex()) {
+                        _progress.value = Progress(i, todo.size, "Читаю книги")
+                        scanBook(book.uri)
+                    }
+                } finally {
+                    _progress.value = null
+                }
+            }
+        }
+    }
+
+    private suspend fun scanBook(uri: String) {
+        var title: String? = null
+        var author: String? = null
+        runCatching {
+            DocumentOpener.open(context, Uri.parse(uri)).use { doc ->
+                title = doc.title
+                author = doc.author
+                if (!Covers.exists(context, uri)) {
+                    // A phone-sized page: the cover is page 1 as the reader would show it.
+                    if (doc.isReflowable) doc.layout(300f, 520f, 9f)
+                    Covers.save(context, uri, doc)
+                }
+            }
+        }
+        // Marked scanned even if it failed (missing file, DRM): not retried on every start.
+        repo.setScanned(uri, title, author)
+    }
+
+    private companion object {
+        /** Openable, but in a folder these are photos and archives, not books. */
+        val NOT_BOOKS = setOf(BookFormat.IMAGE, BookFormat.ZIP, BookFormat.SVG)
+    }
+
+    /** Every supported book in a document tree, recursively (depth and count capped). */
+    private fun listBooks(tree: Uri): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        val rootId = DocumentsContract.getTreeDocumentId(tree)
+        fun walk(docId: String, depth: Int) {
+            if (depth > 8 || out.size >= 5000) return
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            context.contentResolver.query(
+                children,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE),
+                null, null, null,
+            )?.use { c ->
+                val dirs = mutableListOf<String>()
+                while (c.moveToNext()) {
+                    val id = c.getString(0) ?: continue
+                    val name = c.getString(1) ?: continue
+                    val mime = c.getString(2)
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (!name.startsWith(".")) dirs += id
+                    } else if (BookFormat.fromName(name)?.let { it !in NOT_BOOKS } == true) {
+                        out += DocumentsContract.buildDocumentUriUsingTree(tree, id).toString() to name
+                    }
+                }
+                dirs.forEach { walk(it, depth + 1) }
+            }
+        }
+        walk(rootId, 0)
+        return out
+    }
+}

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.datastore.preferences.core.floatPreferencesKey
 import com.inkreader.display.DisplayMode
@@ -17,12 +18,20 @@ data class Settings(
     val displayMode: DisplayMode = DisplayMode.AUTO,
     /** E-ink: full refresh every N page turns (0 = never). */
     val fullRefreshEvery: Int = 6,
-    val recentBooks: List<RecentBook> = emptyList(),
+    /** Every book in the library, unordered. */
+    val library: List<RecentBook> = emptyList(),
     /** Text settings are kept per display profile: Palma and a phone need different sizes. */
     val text: Map<DisplayProfile, TextSettings> = DisplayProfile.entries.associateWith { TextSettings.default(it) },
     /** Language code selected text is translated into. */
     val translateTo: String = "ru",
-)
+    /** Folders (document tree URIs) scanned for books. */
+    val folders: List<String> = emptyList(),
+) {
+    /** Last opened books, newest first. */
+    val recent: List<RecentBook> get() = library.filter { it.opened > 0 }.sortedByDescending { it.opened }.take(RECENT_COUNT)
+
+    companion object { const val RECENT_COUNT = 8 }
+}
 
 /** Page colours. AUTO follows the phone's dark theme. SEPIA is offered on colour screens only. */
 enum class PageTheme { AUTO, DAY, NIGHT, SEPIA }
@@ -36,13 +45,20 @@ data class TextSettings(val fontSizePt: Float, val marginDp: Int, val theme: Pag
     }
 }
 
-/** [progress] (0..1) restores the position when re-pagination changes page numbers. */
+/**
+ * A book in the library. [progress] (0..1) restores the position when re-pagination changes
+ * page numbers. [opened] is when it was last opened (0 = never, or removed from the recent list),
+ * [added] when it entered the library. [scanned]: title, author and cover were read from the file.
+ */
 data class RecentBook(
     val uri: String,
     val title: String,
     val page: Int,
     val progress: Float = 0f,
     val author: String? = null,
+    val opened: Long = 0,
+    val added: Long = 0,
+    val scanned: Boolean = false,
 )
 
 class SettingsRepository(private val context: Context) {
@@ -51,6 +67,9 @@ class SettingsRepository(private val context: Context) {
         val fullRefreshEvery = intPreferencesKey("full_refresh_every")
         val recent = stringPreferencesKey("recent_books")
         val translateTo = stringPreferencesKey("translate_to")
+        val folders = stringSetPreferencesKey("library_folders")
+        /** Books removed by hand: a folder rescan doesn't bring them back. */
+        val ignored = stringSetPreferencesKey("library_ignored")
         fun fontSize(p: DisplayProfile) = floatPreferencesKey("font_size_${p.name}")
         fun margin(p: DisplayProfile) = intPreferencesKey("margin_${p.name}")
         fun theme(p: DisplayProfile) = stringPreferencesKey("theme_${p.name}")
@@ -61,7 +80,8 @@ class SettingsRepository(private val context: Context) {
             displayMode = p[K.displayMode]?.let { runCatching { DisplayMode.valueOf(it) }.getOrNull() }
                 ?: DisplayMode.AUTO,
             fullRefreshEvery = p[K.fullRefreshEvery] ?: 6,
-            recentBooks = decodeRecent(p[K.recent]),
+            library = decodeRecent(p[K.recent]),
+            folders = p[K.folders].orEmpty().sorted(),
             translateTo = p[K.translateTo] ?: "ru",
             text = DisplayProfile.entries.associateWith { prof ->
                 val d = TextSettings.default(prof)
@@ -89,22 +109,57 @@ class SettingsRepository(private val context: Context) {
         it[K.theme(profile)] = t.theme.name
     }
 
-    /** Moves the book to the top of the recent list and stores its position. */
+    /** Stores the reading position and marks the book as just opened. */
     suspend fun touchBook(book: RecentBook) = context.dataStore.edit { p ->
-        val list = listOf(book) + decodeRecent(p[K.recent]).filter { it.uri != book.uri }
-        p[K.recent] = encodeRecent(list.take(MAX_RECENT))
-    }
-
-    /** Adds a book opened from another app without losing a saved position. */
-    suspend fun touchBookIfNew(uri: String, title: String) = context.dataStore.edit { p ->
         val list = decodeRecent(p[K.recent])
-        val existing = list.firstOrNull { it.uri == uri } ?: RecentBook(uri, title, 0)
-        p[K.recent] = encodeRecent((listOf(existing) + list.filter { it.uri != uri }).take(MAX_RECENT))
+        val old = list.firstOrNull { it.uri == book.uri }
+        val now = System.currentTimeMillis()
+        val updated = book.copy(
+            opened = now,
+            added = old?.added?.takeIf { it > 0 } ?: now,
+            scanned = true,
+            author = book.author ?: old?.author,
+        )
+        p[K.recent] = encodeRecent(list.filter { it.uri != book.uri } + updated)
     }
 
-    /** Removes a book from the recent list (the file itself is not touched). */
+    /** Adds a book opened from another app or the picker without losing a saved position. */
+    suspend fun touchBookIfNew(uri: String, title: String) = addBooks(listOf(uri to title))
+
+    /** Adds books not yet in the library (title = file name until the file is scanned). */
+    suspend fun addBooks(books: List<Pair<String, String>>, fromFolder: Boolean = false) = context.dataStore.edit { p ->
+        val list = decodeRecent(p[K.recent])
+        val have = list.mapTo(HashSet()) { it.uri }
+        val ignored = p[K.ignored].orEmpty()
+        val now = System.currentTimeMillis()
+        val fresh = books.filter { (uri, _) -> uri !in have && !(fromFolder && uri in ignored) }
+            .distinctBy { it.first }
+            .map { (uri, name) -> RecentBook(uri, titleFromFileName(name), 0, added = now) }
+        if (fresh.isNotEmpty()) p[K.recent] = encodeRecent(list + fresh)
+        // Added by hand: a book removed earlier is welcome back in folder rescans.
+        if (!fromFolder) p[K.ignored]?.let { ig -> p[K.ignored] = ig - books.map { it.first }.toSet() }
+    }
+
+    /** Title and author read from the file by the library scanner. */
+    suspend fun setScanned(uri: String, title: String?, author: String?) = context.dataStore.edit { p ->
+        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).map {
+            if (it.uri != uri) it else it.copy(title = title?.takeIf { t -> t.isNotBlank() } ?: it.title, author = author ?: it.author, scanned = true)
+        })
+    }
+
+    /** Removes a book from the recent list only; it stays in the library. */
+    suspend fun forgetRecent(uri: String) = context.dataStore.edit { p ->
+        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).map { if (it.uri == uri) it.copy(opened = 0) else it })
+    }
+
+    suspend fun addFolder(tree: String) = context.dataStore.edit { it[K.folders] = it[K.folders].orEmpty() + tree }
+
+    suspend fun removeFolder(tree: String) = context.dataStore.edit { it[K.folders] = it[K.folders].orEmpty() - tree }
+
+    /** Removes a book from the library (the file itself is not touched). */
     suspend fun removeBook(uri: String) = context.dataStore.edit { p ->
         p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).filter { it.uri != uri })
+        p[K.ignored] = p[K.ignored].orEmpty() + uri
     }
 
     private fun encodeRecent(list: List<RecentBook>): String = org.json.JSONArray().apply {
@@ -112,6 +167,7 @@ class SettingsRepository(private val context: Context) {
             put(org.json.JSONObject().apply {
                 put("uri", b.uri); put("title", b.title); put("page", b.page)
                 put("progress", b.progress.toDouble()); b.author?.let { put("author", it) }
+                put("opened", b.opened); put("added", b.added); put("scanned", b.scanned)
             })
         }
     }.toString()
@@ -120,12 +176,18 @@ class SettingsRepository(private val context: Context) {
         if (s.isNullOrBlank()) return emptyList()
         if (s.trimStart().startsWith("[")) return runCatching {
             val arr = org.json.JSONArray(s)
+            // Before v0.6 the list was "recent, newest first" without timestamps: keep that order.
+            val legacyBase = System.currentTimeMillis() - 1000L * arr.length()
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
+                val legacy = !o.has("opened")
                 RecentBook(
                     uri = o.getString("uri"), title = o.optString("title"), page = o.optInt("page"),
                     progress = o.optDouble("progress", 0.0).toFloat(),
                     author = o.optString("author").takeIf { it.isNotBlank() },
+                    opened = if (legacy) legacyBase + 1000L * (arr.length() - i) else o.optLong("opened"),
+                    added = if (legacy) legacyBase else o.optLong("added"),
+                    scanned = if (legacy) true else o.optBoolean("scanned"),
                 )
             }
         }.getOrDefault(emptyList())
@@ -140,5 +202,13 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    private companion object { const val MAX_RECENT = 30 }
+    private companion object {
+        /** "Theroux, Paul - Kowloon Tong.fb2.zip" -> "Theroux, Paul - Kowloon Tong". */
+        fun titleFromFileName(name: String): String {
+            val lower = name.lowercase()
+            val ext = com.inkreader.engine.BookFormat.entries.flatMap { it.extensions }
+                .filter { lower.endsWith(".$it") }.maxByOrNull { it.length }
+            return if (ext != null) name.dropLast(ext.length + 1) else name
+        }
+    }
 }

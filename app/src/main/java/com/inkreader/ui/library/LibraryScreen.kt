@@ -2,177 +2,307 @@ package com.inkreader.ui.library
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import com.inkreader.translate.Translator
-import androidx.compose.ui.draw.clip
-import com.inkreader.settings.AnnotationStore
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.inkreader.InkReaderApp
 import com.inkreader.display.DisplayDetector
 import com.inkreader.display.DisplayMode
 import com.inkreader.display.DisplayProfile
 import com.inkreader.engine.BookFormat
 import com.inkreader.engine.DocumentOpener
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.inkreader.settings.AnnotationStore
 import com.inkreader.settings.RecentBook
 import com.inkreader.settings.Settings
 import com.inkreader.settings.SettingsRepository
+import com.inkreader.translate.Translator
 import com.inkreader.ui.theme.LocalDisplayProfile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-private val SUPPORTED_MIME = arrayOf("*/*") // filtered by DocumentOpener; many book types have no reliable MIME
+private val ANY_FILE = arrayOf("*/*") // filtered by extension; many book types have no reliable MIME
+
+private enum class Sort(val label: String) { TITLE("Название"), AUTHOR("Автор"), ADDED("Новые") }
 
 @Composable
 fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val scanner = remember { (context.applicationContext as InkReaderApp).scanner }
+    val scan by scanner.progress.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
-    var toRemove by remember { mutableStateOf<RecentBook?>(null) }
+    var toRemove by remember { mutableStateOf<Pair<RecentBook, Boolean>?>(null) }   // book, from the recent tab
+    // Recent first once something was read; an empty app opens on the library.
+    var tab by rememberSaveable { mutableStateOf(if (settings.recent.isEmpty()) 1 else 0) }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+    fun persist(uri: Uri) = runCatching {
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    val openOne = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        val title = DocumentOpener.displayName(context, uri)
-        scope.launch { repo.touchBookIfNew(uri.toString(), title) }
+        persist(uri)
+        val name = DocumentOpener.displayName(context, uri)
+        scope.launch { repo.touchBookIfNew(uri.toString(), name) }
         onOpen(uri.toString())
+    }
+    val addMany = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            val books = withContext(Dispatchers.IO) { uris.map { persist(it); it.toString() to DocumentOpener.displayName(context, it) } }
+            repo.addBooks(books)
+            scanner.refresh()
+        }
+    }
+    val addFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree: Uri? ->
+        tree ?: return@rememberLauncherForActivityResult
+        persist(tree)
+        scope.launch { repo.addFolder(tree.toString()); scanner.refresh() }
     }
 
     Surface(Modifier.fillMaxSize()) {
-        Column(Modifier.safeDrawingPadding().padding(16.dp)) {
+        Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Библиотека", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-                IconButton(onClick = { showSettings = true }) {
-                    Icon(Icons.Filled.Settings, contentDescription = "Настройки")
+                Text("MonoRead", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+                IconButton(onClick = { showSettings = true }) { Icon(Icons.Filled.Settings, contentDescription = "Настройки") }
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Недавние", "Библиотека · ${settings.library.size}").forEachIndexed { i, label ->
+                    FilterChip(
+                        selected = tab == i, onClick = { tab = i },
+                        label = { Text(label, maxLines = 1, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
-            Spacer(Modifier.padding(8.dp))
-            Button(onClick = { picker.launch(SUPPORTED_MIME) }, modifier = Modifier.fillMaxWidth()) {
-                Text("Открыть книгу")
-            }
-            Spacer(Modifier.padding(8.dp))
-            if (settings.recentBooks.isEmpty()) {
-                Text(
-                    "Пока пусто. Поддерживаются: EPUB, FB2, FB2.ZIP, MOBI, AZW3, PDF, XPS, DOCX, ODT, RTF, TXT, " +
-                        "HTML, Markdown, CBZ, CBR, CB7, DjVu и изображения.",
+            scan?.let { p ->
+                Text("${p.stage}: ${p.done + 1} из ${p.total}", style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator(
+                    progress = { if (p.total == 0) 0f else (p.done + 1f) / p.total },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), drawStopIndicator = {},
                 )
-            } else {
-                Text("Недавние", style = MaterialTheme.typography.titleMedium)
-                Text("Долгое нажатие на книгу убирает её из списка", style = MaterialTheme.typography.bodySmall)
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                    items(settings.recentBooks, key = { it.uri }) { book ->
-                        BookRow(book, onLongClick = { toRemove = book }) { onOpen(book.uri) }
-                    }
-                }
             }
+            if (tab == 0) RecentTab(settings, onOpen, onOpenFile = { openOne.launch(ANY_FILE) }, onLongClick = { toRemove = it to true })
+            else LibraryTab(
+                settings,
+                onOpen = onOpen,
+                onAddFiles = { addMany.launch(ANY_FILE) },
+                onAddFolder = { addFolder.launch(null) },
+                onRefresh = { scanner.refresh() },
+                onLongClick = { toRemove = it to false },
+            )
         }
     }
 
     if (showSettings) SettingsDialog(settings, repo) { showSettings = false }
-    toRemove?.let { book ->
-        var withNotes by remember(book.uri) { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { toRemove = null },
-            title = { Text("Убрать из списка?") },
-            text = {
-                Column {
-                    Text("«${book.title}» исчезнет из библиотеки. Сам файл останется на месте.")
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 12.dp)
-                            .toggleable(withNotes) { withNotes = it },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(checked = withNotes, onCheckedChange = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Удалить и закладки с заметками")
+    toRemove?.let { (book, fromRecent) ->
+        RemoveDialog(book, fromRecent, onDismiss = { toRemove = null }, onForgetRecent = {
+            toRemove = null
+            scope.launch { repo.forgetRecent(book.uri) }
+        }) { withNotes ->
+            toRemove = null
+            val uri = book.uri
+            scope.launch {
+                repo.removeBook(uri)
+                withContext(Dispatchers.IO) {
+                    Covers.delete(context, uri)
+                    if (withNotes) AnnotationStore(context, uri).delete()
+                    // Keep the read permission while notes are kept (the book can come back), and for folder books.
+                    if (withNotes && !DocumentsContract.isTreeUri(Uri.parse(uri))) runCatching {
+                        context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val uri = book.uri
-                    toRemove = null
-                    scope.launch {
-                        repo.removeBook(uri)
-                        withContext(Dispatchers.IO) {
-                            Covers.delete(context, uri)
-                            if (withNotes) AnnotationStore(context, uri).delete()
-                            // Give back the read permission unless notes are kept for reopening it later.
-                            if (withNotes) runCatching {
-                                context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                        }
-                    }
-                }) { Text("Убрать") }
-            },
-            dismissButton = { TextButton(onClick = { toRemove = null }) { Text("Отмена") } },
-        )
+            }
+        }
     }
 }
 
 @Composable
-private fun BookRow(book: RecentBook, onLongClick: () -> Unit, onClick: () -> Unit) {
+private fun RecentTab(settings: Settings, onOpen: (String) -> Unit, onOpenFile: () -> Unit, onLongClick: (RecentBook) -> Unit) {
+    OutlinedButton(onClick = onOpenFile, modifier = Modifier.fillMaxWidth()) { Text("Открыть файл") }
+    val recent = settings.recent
+    if (recent.isEmpty()) {
+        Text(
+            "Здесь появятся ${Settings.RECENT_COUNT} последних открытых книг. Добавить много книг сразу или целую папку — в разделе «Библиотека».",
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        return
+    }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+        items(recent, key = { it.uri }) { book -> BookRow(book, 84.dp, onLongClick = { onLongClick(book) }) { onOpen(book.uri) } }
+    }
+}
+
+@Composable
+private fun LibraryTab(
+    settings: Settings,
+    onOpen: (String) -> Unit,
+    onAddFiles: () -> Unit,
+    onAddFolder: () -> Unit,
+    onRefresh: () -> Unit,
+    onLongClick: (RecentBook) -> Unit,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var sort by rememberSaveable { mutableStateOf(Sort.TITLE) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = onAddFiles, modifier = Modifier.weight(1f)) { Text("+ Файлы", maxLines = 1) }
+        OutlinedButton(onClick = onAddFolder, modifier = Modifier.weight(1f)) { Text("+ Папка", maxLines = 1) }
+        if (settings.folders.isNotEmpty()) IconButton(onClick = onRefresh) { Icon(Icons.Filled.Refresh, "Обновить папки") }
+    }
+    if (settings.library.isEmpty()) {
+        Text(
+            "Библиотека пуста. «+ Файлы» добавляет сразу много книг, «+ Папка» — все книги из папки " +
+                "(например Documents/Books), новые файлы из неё появятся сами.\n\nФорматы: EPUB, FB2, FB2.ZIP, MOBI, AZW3, PDF, " +
+                "DjVu, XPS, DOCX, ODT, RTF, TXT, HTML, Markdown, CBZ, CBR, CB7.",
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        return
+    }
+    OutlinedTextField(
+        query, { query = it }, singleLine = true,
+        placeholder = { Text("Название или автор") },
+        leadingIcon = { Icon(Icons.Filled.Search, null) },
+        trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Очистить") } },
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+    )
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Sort.entries.forEach { s ->
+            FilterChip(selected = sort == s, onClick = { sort = s }, label = { Text(s.label, maxLines = 1) })
+        }
+    }
+    val books = remember(settings.library, query, sort) {
+        val q = query.trim().lowercase()
+        settings.library
+            .filter { q.isEmpty() || it.title.lowercase().contains(q) || it.author.orEmpty().lowercase().contains(q) }
+            .let { list ->
+                when (sort) {
+                    Sort.TITLE -> list.sortedBy { it.title.lowercase() }
+                    Sort.AUTHOR -> list.sortedWith(compareBy({ it.author.isNullOrBlank() }, { lastName(it.author).lowercase() }, { it.title.lowercase() }))
+                    Sort.ADDED -> list.sortedByDescending { it.added }
+                }
+            }
+    }
+    if (books.isEmpty()) Text("Ничего не найдено", Modifier.padding(top = 12.dp))
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+        items(books, key = { it.uri }) { book -> BookRow(book, 60.dp, onLongClick = { onLongClick(book) }) { onOpen(book.uri) } }
+    }
+}
+
+/** "Лев Толстой" -> "Толстой"; "Толстой, Лев" stays sortable as is. */
+private fun lastName(author: String?): String {
+    val a = author?.trim().orEmpty()
+    if (a.isEmpty() || a.contains(',')) return a
+    return a.substringAfterLast(' ')
+}
+
+@Composable
+private fun RemoveDialog(
+    book: RecentBook,
+    fromRecent: Boolean,
+    onDismiss: () -> Unit,
+    onForgetRecent: () -> Unit,
+    onRemove: (withNotes: Boolean) -> Unit,
+) {
+    var withNotes by remember(book.uri) { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column {
+                if (fromRecent) {
+                    TextButton(onClick = onForgetRecent) { Text("Убрать из недавних") }
+                    Text("Книга останется в библиотеке.", style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(start = 12.dp, bottom = 12.dp))
+                    HorizontalDivider()
+                }
+                TextButton(onClick = { onRemove(withNotes) }) { Text("Удалить из библиотеки") }
+                Text("Сам файл останется на месте.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 12.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp).toggleable(withNotes) { withNotes = it },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = withNotes, onCheckedChange = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("И закладки с заметками")
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
+@Composable
+private fun BookRow(book: RecentBook, coverHeight: Dp, onLongClick: () -> Unit, onClick: () -> Unit) {
     val eink = LocalDisplayProfile.current == DisplayProfile.EINK
     val context = LocalContext.current
-    val cover by produceState<android.graphics.Bitmap?>(null, book.uri) {
+    // Keyed by "scanned" too: the cover appears when the background scan has made it.
+    val cover by produceState<android.graphics.Bitmap?>(null, book.uri, book.scanned) {
         value = withContext(Dispatchers.IO) { Covers.load(context, book.uri) }
     }
     Card(
@@ -181,30 +311,35 @@ private fun BookRow(book: RecentBook, onLongClick: () -> Unit, onClick: () -> Un
         border = if (eink) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
         elevation = if (eink) CardDefaults.cardElevation(0.dp) else CardDefaults.cardElevation(),
     ) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(width = 56.dp, height = 84.dp)
+                Modifier.size(width = coverHeight * 2 / 3, height = coverHeight)
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     .background(Color.White),
                 contentAlignment = Alignment.Center,
             ) {
                 val c = cover
                 if (c != null) Image(c.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                else Text(BookFormat.fromName(book.title)?.label ?: "📖", style = MaterialTheme.typography.labelSmall, color = Color.Black)
+                else Text(BookFormat.fromName(book.uri.substringAfterLast("%2F"))?.label ?: "📖",
+                    style = MaterialTheme.typography.labelSmall, color = Color.Black)
             }
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 book.author?.let {
                     Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Spacer(Modifier.padding(2.dp))
                 val pct = (book.progress * 100).toInt()
-                Text(if (book.progress > 0f || book.page > 0) "Прочитано $pct%" else "Не начата", style = MaterialTheme.typography.bodySmall)
-                if (book.progress > 0f) {
+                val status = when {
+                    book.progress >= 0.995f -> "Прочитана"
+                    book.progress > 0f || book.page > 0 -> "Прочитано $pct%"
+                    else -> "Не начата"
+                }
+                Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 2.dp))
+                if (book.progress > 0f && book.progress < 0.995f) {
                     LinearProgressIndicator(
                         progress = { book.progress },
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                         drawStopIndicator = {},
                     )
                 }
@@ -213,9 +348,15 @@ private fun BookRow(book: RecentBook, onLongClick: () -> Unit, onClick: () -> Un
     }
 }
 
+/** "primary:Documents/Books" -> "Documents/Books". */
+private fun folderName(tree: String): String = runCatching {
+    DocumentsContract.getTreeDocumentId(Uri.parse(tree)).substringAfter(':').ifBlank { "Память устройства" }
+}.getOrDefault(tree)
+
 @Composable
 private fun SettingsDialog(settings: Settings, repo: SettingsRepository, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } },
@@ -260,6 +401,20 @@ private fun SettingsDialog(settings: Settings, repo: SettingsRepository, onDismi
                         modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                     )
                     OutlinedButton(onClick = { scope.launch { repo.setFullRefreshEvery(settings.fullRefreshEvery + 1) } }) { Text("+") }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                Text("Папки библиотеки", style = MaterialTheme.typography.titleSmall)
+                if (settings.folders.isEmpty()) Text("Нет. Добавить: «+ Папка» в разделе «Библиотека».", style = MaterialTheme.typography.bodySmall)
+                settings.folders.forEach { tree ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(folderName(tree), modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        TextButton(onClick = {
+                            scope.launch {
+                                repo.removeFolder(tree)
+                                runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(tree), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                            }
+                        }) { Text("Убрать") }
+                    }
                 }
             }
         },

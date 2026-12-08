@@ -141,7 +141,7 @@ fun ReaderScreen(
     }
 
     // Saved position is read once, when the book is opened.
-    val saved = remember(uri) { settings.recentBooks.firstOrNull { it.uri == uri.toString() } }
+    val saved = remember(uri) { settings.library.firstOrNull { it.uri == uri.toString() } }
     val profile = LocalDisplayProfile.current
     val colors = PageColors.of((settings.text[profile] ?: TextSettings.default(profile)).theme, profile)
 
