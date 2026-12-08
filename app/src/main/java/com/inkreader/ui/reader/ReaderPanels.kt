@@ -64,6 +64,7 @@ import androidx.compose.foundation.verticalScroll
 import com.inkreader.settings.Bookmark
 import com.inkreader.settings.Highlight
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 /** Material "bookmark" icons (not in icons-core). */
 object BookIcons {
@@ -490,4 +491,102 @@ private fun CardSurface(modifier: Modifier, content: @Composable androidx.compos
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         }
     }
+}
+
+/**
+ * Picks the font for reflowable books; each name is drawn in its own typeface. User fonts
+ * (.ttf/.otf) are copied into the app, so they work even if the original file goes away.
+ */
+@Composable
+fun FontDialog(
+    fonts: com.inkreader.engine.BookFonts,
+    current: String,
+    onPick: (String) -> Unit,
+    onChanged: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var version by remember { mutableIntStateOf(0) }
+    val list = remember(version) { fonts.all() }
+    var message by remember { mutableStateOf<String?>(null) }
+    val add = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            val added = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { importFonts(context, fonts, uris) }
+            message = if (added.isEmpty()) "Это не файлы шрифтов: нужны .ttf или .otf." else null
+            version++; onChanged()
+            // A single new family is most likely the one wanted.
+            added.singleOrNull()?.let(onPick)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = { TextButton(onClick = onClose) { Text("Готово") } },
+        title = { Text("Шрифт") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                list.forEach { f ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onPick(f.id) }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        androidx.compose.material3.RadioButton(selected = f.id == current, onClick = { onPick(f.id) })
+                        Text(
+                            f.name, fontFamily = remember(f) { previewFamily(f) },
+                            style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f),
+                        )
+                        if (f.user) IconButton(onClick = {
+                            fonts.delete(f)
+                            if (f.id == current) onPick(com.inkreader.engine.BookFonts.builtIn.first().id)
+                            version++; onChanged()
+                        }) { Icon(Icons.Filled.Delete, "Удалить шрифт") }
+                    }
+                }
+                androidx.compose.material3.OutlinedButton(
+                    onClick = { add.launch(arrayOf("*/*")) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                ) { Text("Добавить шрифт…") }
+                Text(
+                    "Файлы .ttf или .otf. Начертания одного шрифта (…-Regular, -Bold, -Italic) выбирайте вместе.",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp),
+                )
+                message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+    )
+}
+
+private fun previewFamily(f: com.inkreader.engine.BookFonts.Font): androidx.compose.ui.text.font.FontFamily? = when {
+    f.faces.isNotEmpty() -> runCatching {
+        androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(java.io.File(f.faces.first()!!)))
+    }.getOrNull()
+    f.cssFamily == "serif" -> androidx.compose.ui.text.font.FontFamily.Serif
+    f.cssFamily == "sans-serif" -> androidx.compose.ui.text.font.FontFamily.SansSerif
+    f.cssFamily == "monospace" -> androidx.compose.ui.text.font.FontFamily.Monospace
+    else -> null
+}
+
+/** Copies the font files among [uris] into the app; returns the ids of the families added. */
+private fun importFonts(context: Context, fonts: com.inkreader.engine.BookFonts, uris: List<Uri>): List<String> {
+    val dir = fonts.userDir.apply { mkdirs() }
+    val families = mutableSetOf<String>()
+    for (uri in uris) {
+        val name = com.inkreader.engine.DocumentOpener.displayName(context, uri)
+        val ext = name.substringAfterLast('.', "").lowercase()
+        if (ext !in com.inkreader.engine.BookFonts.EXTENSIONS) continue
+        val safe = name.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_")
+        val target = java.io.File(dir, safe)
+        val ok = runCatching {
+            context.contentResolver.openInputStream(uri)!!.use { input -> target.outputStream().use { input.copyTo(it) } }
+            // A font file starts with a known signature; anything else is thrown away.
+            val head = target.inputStream().use { s -> ByteArray(4).also { s.read(it) } }
+            val sig = String(head, Charsets.ISO_8859_1)
+            sig == "OTTO" || sig == "true" || sig == "ttcf" || head.contentEquals(byteArrayOf(0, 1, 0, 0))
+        }.getOrDefault(false)
+        if (ok) families += "user:" + com.inkreader.engine.BookFonts.familyOf(target.nameWithoutExtension) else target.delete()
+    }
+    return families.toList()
 }

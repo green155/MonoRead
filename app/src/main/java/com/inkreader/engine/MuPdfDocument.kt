@@ -35,7 +35,7 @@ class MuPdfDocument private constructor(
 
     @Synchronized
     override fun layout(widthPt: Float, heightPt: Float, emPt: Float) {
-        if (!isReflowable) return
+        if (!isReflowable || closed) return
         val key = Triple(widthPt, heightPt, emPt)
         if (key == laidOut) return
         doc.layout(widthPt, heightPt, emPt)
@@ -45,6 +45,7 @@ class MuPdfDocument private constructor(
 
     @Synchronized
     override fun render(index: Int, width: Int, height: Int): Bitmap {
+        check(!closed) { "document closed" }
         val page = doc.loadPage(index.coerceIn(0, count - 1))
         try {
             return AndroidDrawDevice.drawPageFit(page, width, height)
@@ -56,6 +57,7 @@ class MuPdfDocument private constructor(
     override val hasText: Boolean = format !in setOf(BookFormat.CBZ, BookFormat.IMAGE)
 
     private inline fun <T> withPage(index: Int, block: (Page) -> T): T {
+        check(!closed) { "document closed" }
         val page = doc.loadPage(index.coerceIn(0, count - 1))
         try { return block(page) } finally { page.destroy() }
     }
@@ -189,26 +191,32 @@ class MuPdfDocument private constructor(
         return out
     }
 
+    @Volatile private var closed = false
+
     @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
         doc.destroy()
         onClose()
     }
 
     companion object {
+        @Volatile private var css: String? = null
+
         /**
-         * The reader controls margins itself (per display profile), so MuPDF's built-in
-         * page/body margins are removed; paragraphs are justified like in printed books.
+         * Sets the CSS reflowable books are laid out with (see [BookFonts.css]). MuPDF reads
+         * it when a document is opened, so a change needs the book opened again.
          */
-        private const val USER_CSS = """
-            @page { margin: 0 !important; }
-            html, body { margin: 0 !important; padding: 0 !important; }
-            p { text-align: justify; }
-            body, p, div, li, blockquote { line-height: 1.4 !important; }
-        """
+        @Synchronized
+        fun setStyle(newCss: String) {
+            if (newCss == css) return
+            com.artifex.mupdf.fitz.Context.setUserCSS(newCss)
+            css = newCss
+        }
 
         init {
-            com.artifex.mupdf.fitz.Context.setUserCSS(USER_CSS)
+            setStyle(BookFonts.css(1.4f, BookFonts.builtIn.first(), justify = true))
             com.artifex.mupdf.fitz.Context.useDocumentCSS(true)
         }
 

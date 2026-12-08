@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import com.inkreader.display.DisplayMode
 import com.inkreader.display.DisplayProfile
 import com.inkreader.sync.Device
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -44,7 +45,18 @@ data class Settings(
 /** Page colours. AUTO follows the phone's dark theme. SEPIA is offered on colour screens only. */
 enum class PageTheme { AUTO, DAY, NIGHT, SEPIA }
 
-data class TextSettings(val fontSizePt: Float, val marginDp: Int, val theme: PageTheme = PageTheme.AUTO) {
+/**
+ * [lineSpacing]: line height in ems; [font]: a [com.inkreader.engine.BookFonts] id ("book" keeps
+ * the book's own fonts); [justify]: paragraphs justified, or aligned left.
+ */
+data class TextSettings(
+    val fontSizePt: Float,
+    val marginDp: Int,
+    val theme: PageTheme = PageTheme.AUTO,
+    val lineSpacing: Float = 1.4f,
+    val font: String = "book",
+    val justify: Boolean = true,
+) {
     companion object {
         fun default(p: DisplayProfile) = when (p) {
             DisplayProfile.EINK -> TextSettings(fontSizePt = 8f, marginDp = 12, theme = PageTheme.DAY)
@@ -90,6 +102,9 @@ class SettingsRepository(private val context: Context) {
         fun fontSize(p: DisplayProfile) = floatPreferencesKey("font_size_${p.name}")
         fun margin(p: DisplayProfile) = intPreferencesKey("margin_${p.name}")
         fun theme(p: DisplayProfile) = stringPreferencesKey("theme_${p.name}")
+        fun lineSpacing(p: DisplayProfile) = floatPreferencesKey("line_spacing_${p.name}")
+        fun font(p: DisplayProfile) = stringPreferencesKey("font_${p.name}")
+        fun justify(p: DisplayProfile) = booleanPreferencesKey("justify_${p.name}")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { p ->
@@ -109,6 +124,9 @@ class SettingsRepository(private val context: Context) {
                     p[K.fontSize(prof)] ?: d.fontSizePt,
                     p[K.margin(prof)] ?: d.marginDp,
                     p[K.theme(prof)]?.let { runCatching { PageTheme.valueOf(it) }.getOrNull() } ?: d.theme,
+                    p[K.lineSpacing(prof)] ?: d.lineSpacing,
+                    p[K.font(prof)] ?: d.font,
+                    p[K.justify(prof)] ?: d.justify,
                 )
             },
         )
@@ -127,6 +145,9 @@ class SettingsRepository(private val context: Context) {
         it[K.fontSize(profile)] = t.fontSizePt.coerceIn(4f, 24f)
         it[K.margin(profile)] = t.marginDp.coerceIn(0, 64)
         it[K.theme(profile)] = t.theme.name
+        it[K.lineSpacing(profile)] = ((t.lineSpacing * 10).roundToInt() / 10f).coerceIn(1.0f, 2.5f)
+        it[K.font(profile)] = t.font
+        it[K.justify(profile)] = t.justify
     }
 
     /** Stores the reading position and marks the book as just opened. */

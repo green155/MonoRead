@@ -110,7 +110,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.inkreader.display.DisplayProfile
 import com.inkreader.engine.Document
+import com.inkreader.engine.BookFonts
 import com.inkreader.engine.DocumentOpener
+import com.inkreader.engine.MuPdfDocument
 import com.inkreader.engine.TocItem
 import com.inkreader.settings.RecentBook
 import com.inkreader.settings.Settings
@@ -133,11 +135,24 @@ fun ReaderScreen(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
-    val doc by produceState<Result<Document>?>(null, uri) {
-        val opened = withContext(Dispatchers.IO) { runCatching { DocumentOpener.open(context, uri) } }
-        value = opened
-        awaitDispose { opened.getOrNull()?.let { d -> Thread { d.close() }.start() } }
+    val app = context.applicationContext as InkReaderApp
+    val styleProfile = LocalDisplayProfile.current
+    val style = settings.text[styleProfile] ?: TextSettings.default(styleProfile)
+    var fontsVersion by remember { mutableIntStateOf(0) }
+    // MuPDF reads line spacing and fonts (user CSS) when it opens a book: a change opens it again.
+    val css = remember(style.lineSpacing, style.font, style.justify, fontsVersion) {
+        BookFonts.css(style.lineSpacing, app.fonts.find(style.font), style.justify)
     }
+    var doc by remember(uri) { mutableStateOf<Result<Document>?>(null) }
+    LaunchedEffect(uri, css) {
+        val current = doc?.getOrNull()
+        if (current != null && !current.isReflowable) return@LaunchedEffect
+        val opened = withContext(Dispatchers.IO) { runCatching { MuPdfDocument.setStyle(css); DocumentOpener.open(context, uri) } }
+        doc = opened
+        // The old copy may still be drawing a page: close it once the new one has taken over.
+        current?.let { d -> Thread { Thread.sleep(3000); d.close() }.start() }
+    }
+    DisposableEffect(uri) { onDispose { doc?.getOrNull()?.let { d -> Thread { d.close() }.start() } } }
 
     DisposableEffect(Unit) {
         PageKeys.readerActive = true
@@ -153,7 +168,7 @@ fun ReaderScreen(
         when (val r = doc) {
             null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Открываю…") }
             else -> r.fold(
-                onSuccess = { Reader(it, uri, saved, settings, repo, colors, onClose) },
+                onSuccess = { Reader(it, uri, saved, settings, repo, colors, onClose, onFontsChanged = { fontsVersion++ }) },
                 onFailure = { e ->
                     Column(Modifier.safeDrawingPadding().padding(24.dp)) {
                         Text("Не удалось открыть файл", style = MaterialTheme.typography.titleLarge)
@@ -186,14 +201,17 @@ private fun Reader(
     repo: SettingsRepository,
     colors: PageColors,
     onClose: () -> Unit,
+    onFontsChanged: () -> Unit,
 ) {
     val context = LocalContext.current
     val profile = LocalDisplayProfile.current
     val eink = LocalEink.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
-    val sync = remember { (context.applicationContext as InkReaderApp).sync }
+    val app = context.applicationContext as InkReaderApp
+    val sync = remember { app.sync }
     val text = settings.text[profile] ?: TextSettings.default(profile)
+    var fontDialog by remember { mutableStateOf(false) }
     // Metadata title beats the file name ("Junkie" instead of "burroughs_junkie_1953.epub").
     val title = remember(uri) { doc.title ?: saved?.title ?: "" }
     val toc by produceState<List<TocItem>?>(null, doc) { value = withContext(Dispatchers.Default) { doc.toc() } }
@@ -374,7 +392,7 @@ private fun Reader(
         val hPx = with(density) { (maxHeight - margin * 2 - footer).roundToPx() }.coerceAtLeast(100)
 
         // Re-paginate reflowable books when the page size or font changes, keeping the reading position.
-        LaunchedEffect(wPx, hPx, text.fontSizePt) {
+        LaunchedEffect(doc, wPx, hPx, text.fontSizePt) {
             val keep = if (firstLayout) null else progressOf(page, pageCount)
             if (doc.isReflowable) {
                 val pxPerPt = density.density * 160f / 72f
@@ -654,6 +672,8 @@ private fun Reader(
             text = text,
             profile = profile,
             onText = { t -> scope.launch { repo.setText(profile, t) } },
+            fontName = remember(text.font, fontDialog) { app.fonts.find(text.font).name },
+            onFont = { fontDialog = true },
             hasText = doc.hasText,
             bookmarked = bookmarkHere != null,
             onToc = { menuVisible = false; bookTab = 0 },
@@ -661,6 +681,13 @@ private fun Reader(
             onBookmark = ::toggleBookmark,
             onClose = onClose,
             goTo = ::goTo,
+        )
+        if (fontDialog) FontDialog(
+            fonts = app.fonts,
+            current = text.font,
+            onPick = { id -> scope.launch { repo.setText(profile, text.copy(font = id)) } },
+            onChanged = onFontsChanged,
+            onClose = { fontDialog = false },
         )
         bookTab?.let { tab ->
             BookDialog(
@@ -796,6 +823,8 @@ private fun ReaderMenu(
     text: TextSettings,
     profile: DisplayProfile,
     onText: (TextSettings) -> Unit,
+    fontName: String,
+    onFont: () -> Unit,
     hasText: Boolean,
     bookmarked: Boolean,
     onToc: () -> Unit,
@@ -836,12 +865,30 @@ private fun ReaderMenu(
                 )
                 ThemeRow(text.theme, profile) { onText(text.copy(theme = it)) }
                 if (reflowable) {
-                    Stepper("Шрифт", "%.1f pt".format(text.fontSizePt),
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
+                        Text("Шрифт", modifier = Modifier.width(96.dp), maxLines = 1)
+                        OutlinedButton(onClick = onFont, modifier = Modifier.weight(1f)) {
+                            Text(fontName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Stepper("Размер", "%.1f pt".format(text.fontSizePt),
                         onMinus = { onText(text.copy(fontSizePt = text.fontSizePt - 0.5f)) },
                         onPlus = { onText(text.copy(fontSizePt = text.fontSizePt + 0.5f)) })
+                    Stepper("Интервал", "%.1f".format(text.lineSpacing),
+                        onMinus = { onText(text.copy(lineSpacing = (text.lineSpacing - 0.1f).coerceAtLeast(1.0f))) },
+                        onPlus = { onText(text.copy(lineSpacing = (text.lineSpacing + 0.1f).coerceAtMost(2.5f))) })
                     Stepper("Поля", "${text.marginDp} dp",
                         onMinus = { onText(text.copy(marginDp = text.marginDp - 4)) },
                         onPlus = { onText(text.copy(marginDp = text.marginDp + 4)) })
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(true to "По ширине", false to "По левому краю").forEach { (j, label) ->
+                            FilterChip(
+                                selected = text.justify == j, onClick = { onText(text.copy(justify = j)) },
+                                label = { Text(label, maxLines = 1, softWrap = false, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -872,7 +919,7 @@ private fun ThemeRow(current: PageTheme, profile: DisplayProfile, onPick: (PageT
 @Composable
 private fun Stepper(label: String, value: String, onMinus: () -> Unit, onPlus: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
-        Text(label, modifier = Modifier.width(72.dp))
+        Text(label, modifier = Modifier.width(96.dp), maxLines = 1)
         OutlinedButton(onClick = onMinus) { Text("−") }
         Text(value, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
         OutlinedButton(onClick = onPlus) { Text("+") }

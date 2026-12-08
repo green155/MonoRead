@@ -12,6 +12,8 @@ class InkReaderApp : Application() {
         private set
     lateinit var sync: SyncManager
         private set
+    /** Fonts for reflowable books: MuPDF's own, Android's, and those the user added. */
+    val fonts by lazy { com.inkreader.engine.BookFonts(java.io.File(filesDir, "fonts")) }
 
     override fun onCreate() {
         super.onCreate()
