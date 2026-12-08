@@ -9,6 +9,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.inkreader.translate.Translator
 import androidx.compose.ui.draw.clip
 import com.inkreader.settings.AnnotationStore
 import androidx.compose.foundation.layout.Arrangement
@@ -216,7 +221,7 @@ private fun SettingsDialog(settings: Settings, repo: SettingsRepository, onDismi
         confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } },
         title = { Text("Настройки") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("Режим экрана", style = MaterialTheme.typography.titleSmall)
                 val autoLabel = "Авто (сейчас: ${if (DisplayDetector.isEinkDevice()) "e-ink" else "цвет"})"
                 listOf(
@@ -233,6 +238,17 @@ private fun SettingsDialog(settings: Settings, repo: SettingsRepository, onDismi
                         RadioButton(selected = settings.displayMode == mode, onClick = null)
                         Spacer(Modifier.width(8.dp))
                         Text(label)
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                Text("Переводить на", style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Translator.languages.forEach { (code, name) ->
+                        FilterChip(
+                            selected = settings.translateTo == code,
+                            onClick = { scope.launch { repo.setTranslateTo(code) } },
+                            label = { Text(name) },
+                        )
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))

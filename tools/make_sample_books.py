@@ -11,18 +11,25 @@ def epub(path):
     z = zipfile.ZipFile(path, "w")
     z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
     z.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
-    items = "".join(f'<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>' for i in range(len(chapters)))
-    spine = "".join(f'<itemref idref="c{i}"/>' for i in range(len(chapters)))
+    items = "".join(f'<item id="c{i}" href="c{i}.xhtml" media-type="application/xhtml+xml"/>' for i in range(len(chapters))) + '<item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>'
+    spine = "".join(f'<itemref idref="c{i}"/>' for i in range(len(chapters))) + '<itemref idref="notes"/>'
+
     z.writestr("OEBPS/content.opf", f'<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Тестовая EPUB</dc:title><dc:identifier id="id">x</dc:identifier><dc:language>ru</dc:language></metadata><manifest>{items}<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest><spine toc="ncx">{spine}</spine></package>')
     nav = "".join(f'<navPoint id="n{i}" playOrder="{i+1}"><navLabel><text>{t}</text></navLabel><content src="c{i}.xhtml"/></navPoint>' for i, (t, _) in enumerate(chapters))
     z.writestr("OEBPS/toc.ncx", f'<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head/><docTitle><text>Тестовая EPUB</text></docTitle><navMap>{nav}</navMap></ncx>')
     for i, (t, body) in enumerate(chapters):
+        if i == 0: body = '<p>Сноска здесь<a href="notes.xhtml#n1">[1]</a> и тут<a href="notes.xhtml#n2">[2]</a>.</p>' + body
         z.writestr(f"OEBPS/c{i}.xhtml", f'<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>{t}</title></head><body><h1>{t}</h1>{body}</body></html>')
+    z.writestr("OEBPS/notes.xhtml", '<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Примечания</title></head><body><h1>Примечания</h1><p id="n1">1. Первая сноска EPUB.</p><p id="n2">2. Вторая сноска EPUB, подлиннее.</p></body></html>')
     z.close()
 epub(P("01-epub.epub"))
 
-fb2 = ('<?xml version="1.0" encoding="utf-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info><book-title>Тестовая FB2</book-title><lang>ru</lang></title-info></description><body>'
+fb2 = ('<?xml version="1.0" encoding="utf-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink"><description><title-info><book-title>Тестовая FB2</book-title><lang>ru</lang></title-info></description><body>'
+       + '<section><p>Сноска здесь<a l:href="#n1" type="note">[1]</a> и тут<a l:href="#n2" type="note">[2]</a>.</p></section>'
        + "".join(f"<section><title><p>{t}</p></title>" + "".join(f"<p>{para}</p>" for _ in range(6)) + "</section>" for t, _ in chapters)
+       + '</body><body name="notes"><title><p>Примечания</p></title>'
+       + '<section id="n1"><title><p>1</p></title><p>Первая сноска FB2.</p><p>Её второй абзац.</p></section>'
+       + '<section id="n2"><title><p>2</p></title><p>Вторая сноска FB2.</p></section>'
        + "</body></FictionBook>")
 open(P("02-fb2.fb2"), "w", encoding="utf-8").write(fb2)
 with zipfile.ZipFile(P("03-fb2zip.fb2.zip"), "w", zipfile.ZIP_DEFLATED) as z: z.writestr("book.fb2", fb2)

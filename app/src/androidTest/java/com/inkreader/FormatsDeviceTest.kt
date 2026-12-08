@@ -42,8 +42,12 @@ class FormatsDeviceTest {
                             error("text layer: word=$word hits=${hits.size} one=${one?.text}")
                         "word=$word hits=${hits.size} one='${one?.text}' range=${range?.rects?.size}r '${range?.text?.take(50)}'"
                     }
+                    // Footnotes: every internal link on the first pages resolves, with its text.
+                    val notes = (0 until minOf(doc.pageCount, 3)).flatMap { p -> doc.links(p, 600, 1200) }
+                        .filter { !it.external }.map { l -> doc.resolveLink(l.uri, l.label)?.let { "${l.label}->${it.page}:${it.text.take(40).replace('\n', '/')}" } }
+                    val linkInfo = "links=${notes}"
                     "fmt=${doc.format} reflow=${doc.isReflowable} pages=${doc.pageCount} title=${doc.title} " +
-                        "bmp=${bmp.width}x${bmp.height} ink=${"%.3f".format(ink)} toc=${toc.size} ${toc.take(2).map { it.title to it.page }} $textInfo"
+                        "bmp=${bmp.width}x${bmp.height} ink=${"%.3f".format(ink)} toc=${toc.size} ${toc.take(2).map { it.title to it.page }} $textInfo $linkInfo"
                         .also { if (doc.pageCount < 1 || ink <= 0.0005) error("blank page: $it") }
                 }
             }

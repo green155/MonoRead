@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import com.inkreader.engine.TextRect
+import com.inkreader.engine.PageLink
 import com.inkreader.engine.TextSelection
 import com.inkreader.settings.AnnotationStore
 import com.inkreader.settings.Annotations
@@ -221,6 +222,11 @@ private fun Reader(
     var noteFor by remember { mutableStateOf<Pair<Highlight, Boolean>?>(null) } // highlight, isNew
     val selRequests = remember(doc) { MutableStateFlow<Pair<Offset, Offset>?>(null) }
 
+    // Translation card, footnote/link popup, "back to page" after following a link.
+    var translating by remember { mutableStateOf<String?>(null) }
+    var linkPopup by remember { mutableStateOf<LinkPopup?>(null) }
+    var returnTo by remember(uri) { mutableStateOf<Int?>(null) }
+
     // Search.
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember(uri) { mutableStateOf("") }
@@ -234,7 +240,7 @@ private fun Reader(
     fun pageOf(p: Int, progress: Float) =
         (if (doc.isReflowable) (progress * (pageCount - 1)).roundToInt() else p).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
 
-    fun clearSelection() { selection = null; activeHighlight = null; anchor = null; selecting = false }
+    fun clearSelection() { selection = null; activeHighlight = null; anchor = null; selecting = false; translating = null }
 
     fun goTo(target: Int) {
         val t = target.coerceIn(0, pageCount - 1)
@@ -286,8 +292,9 @@ private fun Reader(
         PageKeys.commands.collect { cmd -> if (cmd == PageCommand.NEXT) goTo(page + 1) else goTo(page - 1) }
     }
 
-    BackHandler(enabled = selection != null || activeHighlight != null || menuVisible || hitIndex >= 0) {
+    BackHandler(enabled = selection != null || activeHighlight != null || menuVisible || hitIndex >= 0 || linkPopup != null) {
         when {
+            linkPopup != null -> linkPopup = null
             selection != null || activeHighlight != null -> clearSelection()
             menuVisible -> menuVisible = false
             else -> hitIndex = -1
@@ -399,6 +406,24 @@ private fun Reader(
         }
         val pageOverlays = if (overlays.first == page) overlays.second else emptyList()
 
+        var links by remember { mutableStateOf(-1 to emptyList<PageLink>()) }
+        LaunchedEffect(page, layoutVersion, ready) {
+            if (!ready) return@LaunchedEffect
+            val p = page
+            links = p to withContext(Dispatchers.Default) { runCatching { doc.links(p, wPx, hPx) }.getOrDefault(emptyList()) }
+        }
+        val linksRef = rememberUpdatedState(if (links.first == page) links.second else emptyList())
+
+        fun openLink(l: PageLink) {
+            clearSelection(); menuVisible = false
+            if (l.external) { linkPopup = LinkPopup(l.uri, true, null); return }
+            scope.launch {
+                val t = withContext(Dispatchers.Default) { runCatching { doc.resolveLink(l.uri, l.label) }.getOrNull() } ?: return@launch
+                if (t.text.isBlank()) { returnTo = page; goTo(t.page) }
+                else linkPopup = LinkPopup(l.uri, false, t)
+            }
+        }
+
         // Selection requests are conflated: while the finger moves only the latest one is computed.
         LaunchedEffect(doc, page, layoutVersion) {
             selRequests.value = null
@@ -419,12 +444,23 @@ private fun Reader(
         }
 
         val gestures = Modifier
-            .pointerInput(doc) {
+            // Restarted on relayout: toBitmap() reads that layout's page cache.
+            .pointerInput(doc, layoutVersion, margin) {
                 detectTapGestures(
                     onLongPress = {},   // long press belongs to text selection, never a page turn
                 ) { pos ->
                     val third = size.width / 3f
+                    // Links (footnotes) win over page-turn zones; small marks get a finger-sized margin.
+                    val m = margin.toPx()
+                    val b = toBitmap(pos - Offset(m, m))
+                    val slop = 14.dp.toPx()
+                    val link = if (b == null || selection != null || linkPopup != null || menuVisible) null
+                    else linksRef.value.firstOrNull { l ->
+                        b.x in (l.rect.left - slop)..(l.rect.right + slop) && b.y in (l.rect.top - slop)..(l.rect.bottom + slop)
+                    }
                     when {
+                        link != null -> openLink(link)
+                        linkPopup != null -> linkPopup = null
                         selection != null || activeHighlight != null -> clearSelection()
                         menuVisible -> menuVisible = false
                         pos.x < third -> goTo(page - 1)
@@ -522,7 +558,7 @@ private fun Reader(
         val sel = selection
         val barAtTop = sel != null && (sel.rects.lastOrNull()?.bottom ?: 0f) > hPx * 0.6f
         val barModifier = Modifier.align(if (barAtTop) Alignment.TopCenter else Alignment.BottomCenter).fillMaxWidth()
-        if (sel != null && !selecting) SelectionBar(
+        if (sel != null && !selecting && translating == null) SelectionBar(
             barModifier,
             onCopy = { TextActions.copy(context, sel.text); clearSelection() },
             onHighlight = {
@@ -533,15 +569,39 @@ private fun Reader(
                 noteFor = Highlight(text = sel.text, page = page, progress = progressOf(page, pageCount)) to true
                 clearSelection()
             },
-            onTranslate = { TextActions.translate(context, sel.text); clearSelection() },
+            onTranslate = { translating = sel.text },
             onShare = { TextActions.share(context, "«${sel.text}»\n— $title"); clearSelection() },
         )
+        translating?.let { t ->
+            TranslateCard(
+                Modifier.align(if (barAtTop) Alignment.TopCenter else Alignment.BottomCenter).fillMaxWidth(),
+                text = t, to = settings.translateTo,
+                onCopy = { TextActions.copy(context, it) },
+                onOpenApp = { TextActions.openTranslateApp(context, t) },
+                onClose = { clearSelection() },
+            )
+        }
+        linkPopup?.let { lp ->
+            FootnoteCard(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth(), lp,
+                onGo = { returnTo = page; lp.target?.let { goTo(it.page) }; linkPopup = null },
+                onOpenUrl = { TextActions.openUrl(context, lp.uri); linkPopup = null },
+                onClose = { linkPopup = null },
+            )
+        }
+        returnTo?.let { back ->
+            if (hitIndex < 0 && !menuVisible && back != page) ReturnBar(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth(), back,
+                onReturn = { returnTo = null; goTo(back) },
+                onClose = { returnTo = null },
+            )
+        }
         activeHighlight?.let { h ->
             HighlightBar(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth(), h.note.isNotBlank(),
                 onNote = { noteFor = h to false; clearSelection() },
                 onCopy = { TextActions.copy(context, h.text); clearSelection() },
-                onTranslate = { TextActions.translate(context, h.text); clearSelection() },
+                onTranslate = { val t = h.text; clearSelection(); translating = t },
                 onDelete = { updateNotes { a -> a.copy(highlights = a.highlights.filter { it.id != h.id }) }; clearSelection() },
             )
         }

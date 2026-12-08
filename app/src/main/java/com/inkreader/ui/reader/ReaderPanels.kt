@@ -35,9 +35,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +58,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.inkreader.engine.TocItem
+import com.inkreader.translate.Translator
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.inkreader.settings.Bookmark
 import com.inkreader.settings.Highlight
 import java.util.Locale
@@ -100,7 +103,26 @@ object TextActions {
         context.startActivity(Intent.createChooser(send, "Поделиться"))
     }
 
-    /** Google Translate app if installed, else any "translate" text processor, else the website. */
+    /**
+     * Google Translate's own popup over the reader (its "Translate" text action), else the
+     * full app, else the website.
+     */
+    fun openTranslateApp(context: Context, text: String) {
+        val popup = Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain")
+            .putExtra(Intent.EXTRA_PROCESS_TEXT, text)
+            .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+            .setPackage("com.google.android.apps.translate")
+        try { context.startActivity(popup); return } catch (_: ActivityNotFoundException) {}
+        translate(context, text)
+    }
+
+    fun openUrl(context: Context, url: String) {
+        try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "Нет приложения для ссылки", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Google Translate app if installed, else the website. */
     fun translate(context: Context, text: String) {
         val gt = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
             .setPackage("com.google.android.apps.translate")
@@ -125,8 +147,8 @@ fun SelectionBar(
     onShare: () -> Unit,
 ) {
     ActionBar(modifier, listOf(
-        "Копировать" to onCopy, "Выделить" to onHighlight, "Заметка" to onNote,
-        "Перевести" to onTranslate, "Поделиться" to onShare,
+        "Перевести" to onTranslate, "Выделить" to onHighlight, "Заметка" to onNote,
+        "Копировать" to onCopy, "Поделиться" to onShare,
     ))
 }
 
@@ -267,12 +289,19 @@ fun BookDialog(
     var tab by remember { mutableIntStateOf(initialTab) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.fillMaxWidth(0.94f),
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
         text = {
             Column {
-                PrimaryTabRow(selectedTabIndex = tab) {
-                    listOf("Оглавление", "Закладки", "Заметки").forEachIndexed { i, t ->
-                        Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, maxLines = 1, softWrap = false) })
+                // Equal chips, like the theme row: tab labels with tab padding don't fit a phone-width dialog.
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("Главы", "Закладки", "Заметки").forEachIndexed { i, t ->
+                        FilterChip(
+                            selected = tab == i, onClick = { tab = i },
+                            label = { Text(t, maxLines = 1, softWrap = false, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
                 Column(Modifier.heightIn(min = 120.dp, max = 480.dp).padding(top = 8.dp)) {
@@ -338,6 +367,111 @@ private fun TocList(list: List<TocItem>?, current: Int, onPick: (Int) -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+/** Card at the bottom of the page with the translation of the selected text. */
+@Composable
+fun TranslateCard(
+    modifier: Modifier,
+    text: String,
+    to: String,
+    onCopy: (String) -> Unit,
+    onOpenApp: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val state by androidx.compose.runtime.produceState<Result<Translator.Result>?>(null, text, to) {
+        value = if (text.length > Translator.MAX_CHARS) Result.failure(IllegalArgumentException("long"))
+        else runCatching { Translator.translate(text, to) }
+    }
+    CardSurface(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val r = state?.getOrNull()
+            Text(
+                if (r != null) "${r.sourceLang.uppercase()} → ${r.targetLang.uppercase()}" else "Перевод",
+                style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Закрыть") }
+        }
+        Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+            Text(text, fontStyle = FontStyle.Italic, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall)
+            val r = state
+            when {
+                r == null -> Text("Перевожу…", Modifier.padding(vertical = 12.dp))
+                r.isFailure -> Text(
+                    if (text.length > Translator.MAX_CHARS) "Слишком длинный фрагмент для карточки, откройте Google Переводчик."
+                    else "Не удалось перевести: нет сети или сервис недоступен.",
+                    Modifier.padding(vertical = 12.dp),
+                )
+                else -> {
+                    val t = r.getOrThrow()
+                    Text(t.translation, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 8.dp))
+                    t.dict.forEach { (pos, terms) ->
+                        Text(
+                            androidx.compose.ui.text.buildAnnotatedString {
+                                if (pos.isNotBlank()) {
+                                    pushStyle(androidx.compose.ui.text.SpanStyle(fontStyle = FontStyle.Italic)); append(pos); append(": "); pop()
+                                }
+                                append(terms.joinToString(", "))
+                            },
+                            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            state?.getOrNull()?.let { t -> TextButton(onClick = { onCopy(t.translation) }) { Text("Копировать") } }
+            TextButton(onClick = onOpenApp) { Text("Google Переводчик") }
+        }
+    }
+}
+
+/** A footnote or link opened from the page. [target] is null for external links. */
+data class LinkPopup(val uri: String, val external: Boolean, val target: com.inkreader.engine.LinkTarget?)
+
+@Composable
+fun FootnoteCard(modifier: Modifier, popup: LinkPopup, onGo: () -> Unit, onOpenUrl: () -> Unit, onClose: () -> Unit) {
+    CardSurface(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (popup.external) "Ссылка" else "Сноска", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Закрыть") }
+        }
+        Text(
+            if (popup.external) popup.uri else popup.target?.text?.ifBlank { null } ?: "Текст сноски не найден",
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (popup.external) TextButton(onClick = onOpenUrl) { Text("Открыть") }
+            else popup.target?.let { TextButton(onClick = onGo) { Text("Перейти, стр. ${it.page + 1}") } }
+        }
+    }
+}
+
+/** "Back to page N" after following a link. */
+@Composable
+fun ReturnBar(modifier: Modifier, page: Int, onReturn: () -> Unit, onClose: () -> Unit) {
+    Surface(modifier, color = MaterialTheme.colorScheme.surface) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+                TextButton(onClick = onReturn, modifier = Modifier.weight(1f)) { Text("← Вернуться на стр. ${page + 1}") }
+                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Скрыть") }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        }
+    }
+}
+
+@Composable
+private fun CardSurface(modifier: Modifier, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    Surface(modifier, color = MaterialTheme.colorScheme.surface) {
+        Column {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            Column(Modifier.padding(start = 16.dp, end = 4.dp, bottom = 4.dp), content = content)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         }
     }
 }

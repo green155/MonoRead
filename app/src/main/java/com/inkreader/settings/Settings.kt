@@ -20,6 +20,8 @@ data class Settings(
     val recentBooks: List<RecentBook> = emptyList(),
     /** Text settings are kept per display profile: Palma and a phone need different sizes. */
     val text: Map<DisplayProfile, TextSettings> = DisplayProfile.entries.associateWith { TextSettings.default(it) },
+    /** Language code selected text is translated into. */
+    val translateTo: String = "ru",
 )
 
 /** Page colours. AUTO follows the phone's dark theme. SEPIA is offered on colour screens only. */
@@ -48,6 +50,7 @@ class SettingsRepository(private val context: Context) {
         val displayMode = stringPreferencesKey("display_mode")
         val fullRefreshEvery = intPreferencesKey("full_refresh_every")
         val recent = stringPreferencesKey("recent_books")
+        val translateTo = stringPreferencesKey("translate_to")
         fun fontSize(p: DisplayProfile) = floatPreferencesKey("font_size_${p.name}")
         fun margin(p: DisplayProfile) = intPreferencesKey("margin_${p.name}")
         fun theme(p: DisplayProfile) = stringPreferencesKey("theme_${p.name}")
@@ -59,6 +62,7 @@ class SettingsRepository(private val context: Context) {
                 ?: DisplayMode.AUTO,
             fullRefreshEvery = p[K.fullRefreshEvery] ?: 6,
             recentBooks = decodeRecent(p[K.recent]),
+            translateTo = p[K.translateTo] ?: "ru",
             text = DisplayProfile.entries.associateWith { prof ->
                 val d = TextSettings.default(prof)
                 TextSettings(
@@ -72,6 +76,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDisplayMode(mode: DisplayMode) =
         context.dataStore.edit { it[K.displayMode] = mode.name }
+
+    suspend fun setTranslateTo(lang: String) =
+        context.dataStore.edit { it[K.translateTo] = lang }
 
     suspend fun setFullRefreshEvery(n: Int) =
         context.dataStore.edit { it[K.fullRefreshEvery] = n.coerceIn(0, 50) }

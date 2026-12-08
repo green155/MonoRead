@@ -8,6 +8,12 @@ data class TocItem(val title: String, val page: Int, val level: Int)
 /** Axis-aligned rectangle in render pixels of a page rendered with the same width/height. */
 data class TextRect(val left: Float, val top: Float, val right: Float, val bottom: Float)
 
+/** A link on a page, in render pixels. */
+data class PageLink(val rect: TextRect, val uri: String, val external: Boolean, val label: String = "")
+
+/** Where an internal link leads: the page and the text that starts there (e.g. a footnote). */
+data class LinkTarget(val page: Int, val text: String)
+
 /** Selected text and its line rectangles, in render pixels. */
 data class TextSelection(val text: String, val rects: List<TextRect>)
 
@@ -47,4 +53,13 @@ interface Document : Closeable {
      * The ends snap to whole words. Equal points select one word. Null if there is no text there.
      */
     fun select(index: Int, width: Int, height: Int, x0: Float, y0: Float, x1: Float, y1: Float): TextSelection? = null
+
+    /** Links of page [index] rendered at [width] x [height]. */
+    fun links(index: Int, width: Int, height: Int): List<PageLink> = emptyList()
+
+    /**
+     * Resolves an internal link to its page and the footnote-sized text found there.
+     * [label] is the link's own text ("[2]"): it finds the note when the target position is imprecise.
+     */
+    fun resolveLink(uri: String, label: String = ""): LinkTarget? = null
 }

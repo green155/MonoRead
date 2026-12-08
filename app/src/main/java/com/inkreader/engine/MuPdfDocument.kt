@@ -5,7 +5,9 @@ import com.artifex.mupdf.fitz.Matrix
 import com.artifex.mupdf.fitz.Outline
 import com.artifex.mupdf.fitz.Page
 import com.artifex.mupdf.fitz.Point
+import com.artifex.mupdf.fitz.Link
 import com.artifex.mupdf.fitz.Quad
+import com.artifex.mupdf.fitz.Rect
 import com.artifex.mupdf.fitz.StructuredText
 import com.artifex.mupdf.fitz.SeekableInputStream
 import com.artifex.mupdf.fitz.android.AndroidDrawDevice
@@ -98,6 +100,81 @@ class MuPdfDocument private constructor(
         }
 
     @Synchronized
+    override fun links(index: Int, width: Int, height: Int): List<PageLink> = withPage(index) { page ->
+        val m = AndroidDrawDevice.fitPage(page, width, height)
+        val links = runCatching { page.links }.getOrNull() ?: return@withPage emptyList()
+        if (links.isEmpty()) return@withPage emptyList()
+        val st = page.toStructuredText()
+        try {
+            links.mapNotNull { l ->
+                val uri = l.uri ?: return@mapNotNull null
+                val b = l.bounds
+                val midY = (b.y0 + b.y1) / 2
+                val label = runCatching { st.copy(Point(b.x0 + 0.5f, midY), Point(b.x1 - 0.5f, midY)) }.getOrNull().orEmpty().trim()
+                val r = Rect(b).transform(m)
+                PageLink(TextRect(r.x0, r.y0, r.x1, r.y1), uri, Link.isExternal(uri), label)
+            }
+        } finally { st.destroy() }
+    }
+
+    @Synchronized
+    override fun resolveLink(uri: String, label: String): LinkTarget? {
+        val dest = runCatching { doc.resolveLinkDestination(uri) }.getOrNull() ?: return null
+        val target = runCatching { doc.pageNumberFromLocation(dest) }.getOrDefault(-1)
+        if (target !in 0 until count) return null
+        val y = if (dest.hasY() && !dest.y.isNaN()) dest.y else 0f
+        return LinkTarget(target, runCatching { footnoteText(target, y, label) }.getOrDefault(""))
+    }
+
+    /**
+     * Text of the note that starts near [y] on page [index]: its paragraphs without the note's
+     * own label ("1", "[1]"), up to the next note. MuPDF's target position for FB2 notes is off
+     * by the page margin, so the note is found by its number (from the link's [label]) among the
+     * paragraphs around [y]; without a number, paragraphs below [y] are taken.
+     */
+    private fun footnoteText(index: Int, y: Float, label: String): String {
+        val number = label.filter(Char::isDigit)
+        val blocks = mutableListOf<String>()
+        var p = index
+        var fromY = if (number.isNotEmpty()) y - 60f else y + 0.5f
+        while (p < count && p <= index + 1) {
+            withPage(p) { page ->
+                val st = page.toStructuredText()
+                try {
+                    st.blocks.orEmpty()
+                        .filter { !it.lines.isNullOrEmpty() && it.bbox.y1 > fromY }
+                        .sortedBy { it.bbox.y0 }
+                        .forEach { b ->
+                            val text = b.lines.joinToString(" ") { line ->
+                                buildString { line.chars.orEmpty().forEach { appendCodePoint(it.c) } }.trim()
+                            }.replace(WS, " ").trim()
+                            if (text.isNotEmpty()) blocks += text
+                        }
+                } finally { st.destroy() }
+            }
+            // Also the next page: the note may start at the bottom of this one and go on there.
+            p++; fromY = -1f
+        }
+        var list: List<String> = blocks
+        if (number.isNotEmpty()) {
+            val at = blocks.indexOfFirst { b ->
+                (NOTE_LABEL.matches(b) && b.filter(Char::isDigit) == number) ||
+                    NOTE_START.find(b)?.value?.filter(Char::isDigit) == number
+            }
+            if (at >= 0) list = blocks.drop(at)
+        }
+        if (list.firstOrNull()?.let { NOTE_LABEL.matches(it) } == true) list = list.drop(1)
+        val out = StringBuilder()
+        for ((i, b) in list.withIndex()) {
+            if (i > 0 && (NOTE_LABEL.matches(b) || NOTE_START.containsMatchIn(b) || out.length >= 300)) break
+            if (out.isNotEmpty()) out.append("\n\n")
+            out.append(b)
+            if (out.length > 2000) break
+        }
+        return out.toString()
+    }
+
+    @Synchronized
     override fun toc(): List<TocItem> {
         val out = mutableListOf<TocItem>()
         fun walk(items: Array<Outline>?, level: Int) {
@@ -155,5 +232,11 @@ class MuPdfDocument private constructor(
         }
     }
 }
+
+private val WS = Regex("\\s+")
+/** A note's label on its own line: "1", "[12]", "(3)", "4.", "*". */
+private val NOTE_LABEL = Regex("""^(\[?\(?\d{1,4}[\]).]?|\*{1,3})$""")
+/** A paragraph that starts with a note label: "2. Text", "[2] Text". */
+private val NOTE_START = Regex("""^(\[\d{1,4}]|\(\d{1,4}\)|\d{1,4}[.)])\s""")
 
 class PasswordProtectedException : Exception("Документ защищён паролем")
