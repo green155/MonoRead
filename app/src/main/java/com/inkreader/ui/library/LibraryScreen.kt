@@ -84,6 +84,12 @@ import com.inkreader.ui.theme.LocalDisplayProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.app.Activity
+import androidx.activity.result.IntentSenderRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.inkreader.sync.GoogleDrive
 
 private val ANY_FILE = arrayOf("*/*") // filtered by extension; many book types have no reliable MIME
 
@@ -433,6 +439,8 @@ private fun SyncSection(settings: Settings, repo: SettingsRepository) {
     val scope = rememberCoroutineScope()
     val sync = remember { (context.applicationContext as InkReaderApp).sync }
     val status by sync.status.collectAsState()
+    var signInError by remember { mutableStateOf<String?>(null) }
+    var signingIn by remember { mutableStateOf(false) }
 
     fun connect(uri: Uri?) {
         uri ?: return
@@ -444,55 +452,110 @@ private fun SyncSection(settings: Settings, repo: SettingsRepository) {
     val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { connect(it) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { connect(it) }
 
+    // Google sign-in: the consent screen comes back here.
+    suspend fun signedIn(r: AuthorizationResult) {
+        val email = withContext(Dispatchers.IO) { r.accessToken?.let(GoogleDrive::email) }
+        repo.setSyncDrive(true, email)
+        signingIn = false
+        sync.syncNow()
+    }
+    val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        scope.launch {
+            runCatching { GoogleDrive.resultFromIntent(context, res.data) }
+                .onSuccess { signedIn(it) }
+                .onFailure { signingIn = false; signInError = if (res.resultCode == Activity.RESULT_OK) describeSignIn(it) else null }
+        }
+    }
+    fun signIn() {
+        signInError = null; signingIn = true
+        scope.launch {
+            runCatching { GoogleDrive.authorize(context) }
+                .onSuccess { r ->
+                    val pi = r.pendingIntent
+                    if (r.hasResolution() && pi != null) consent.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                    else signedIn(r)
+                }
+                .onFailure { signingIn = false; signInError = describeSignIn(it) }
+        }
+    }
+    fun disconnect() = scope.launch {
+        settings.syncUri?.let { file ->
+            runCatching {
+                context.contentResolver.releasePersistableUriPermission(Uri.parse(file), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            }
+        }
+        repo.setSyncUri(null); repo.setSyncDrive(false)
+    }
+
     Text("Синхронизация", style = MaterialTheme.typography.titleSmall)
     val file = settings.syncUri
-    if (file == null) {
+    if (!settings.syncDrive && file == null) {
         Text(
-            "Позиция, закладки и заметки общие для телефона и Palma через один файл в облаке (Google Диск и т. п.). " +
-                "На первом устройстве создайте файл, на втором выберите этот же файл.",
+            "Позиция, закладки и заметки общие для всех ваших устройств. Войдите в один и тот же Google-аккаунт " +
+                "на каждом: MonoRead хранит данные в своей скрытой папке на Google Диске и не видит другие файлы.",
             style = MaterialTheme.typography.bodySmall,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+        OutlinedButton(onClick = { signIn() }, enabled = !signingIn, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            Text(if (signingIn) "Вход…" else "Войти через Google", maxLines = 1)
+        }
+        signInError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        Text("Или через файл в другом облаке (Dropbox, Syncthing...):", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
             OutlinedButton(onClick = { create.launch("monoread-sync.json") }, modifier = Modifier.weight(1f)) { Text("Создать", maxLines = 1) }
             OutlinedButton(onClick = { pick.launch(arrayOf("application/json", "application/octet-stream", "text/plain", "*/*")) }, modifier = Modifier.weight(1f)) { Text("Выбрать", maxLines = 1) }
         }
-    } else {
+        return
+    }
+    if (settings.syncDrive) {
+        Text("Google Диск" + (settings.syncAccount?.let { ": $it" } ?: ""), style = MaterialTheme.typography.bodyMedium)
+    } else if (file != null) {
         val name = remember(file) { DocumentOpener.displayName(context, Uri.parse(file)) }
         val where = remember(file) {
             when (Uri.parse(file).authority) {
-                "com.google.android.apps.docs.storage" -> "Google Диск"
+                "com.google.android.apps.docs.storage" -> "приложение Google Диск"
                 "com.android.externalstorage.documents", "com.android.providers.downloads.documents" -> "память устройства"
                 else -> Uri.parse(file).authority.orEmpty()
             }
         }
         Text("Файл: $name ($where)", style = MaterialTheme.typography.bodyMedium)
-        val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
-        Text(
-            when {
-                status.running -> "Синхронизирую…"
-                status.error != null -> "Ошибка: ${status.error}"
-                status.lastOk > 0 -> "Синхронизировано в ${time.format(java.util.Date(status.lastOk))}"
-                else -> "Ещё не синхронизировано"
-            },
+    }
+    val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
+    Text(
+        when {
+            status.running -> "Синхронизирую…"
+            status.error != null -> "Ошибка: ${status.error}"
+            status.lastOk > 0 -> "Синхронизировано в ${time.format(java.util.Date(status.lastOk))}"
+            else -> "Ещё не синхронизировано"
+        },
+        style = MaterialTheme.typography.bodySmall,
+    )
+    if (status.lastOk > 0 && status.error == null) {
+        Text("В облаке книг: ${status.inFile}, из них есть здесь: ${status.matched}", style = MaterialTheme.typography.bodySmall)
+        if (status.elsewhere.isNotEmpty()) Text(
+            "Читаются на другом устройстве, здесь не найдены: " + status.elsewhere.take(5).joinToString("; "),
             style = MaterialTheme.typography.bodySmall,
         )
-        if (status.lastOk > 0 && status.error == null) {
-            Text("В файле книг: ${status.inFile}, из них есть здесь: ${status.matched}", style = MaterialTheme.typography.bodySmall)
-            if (status.elsewhere.isNotEmpty()) Text(
-                "Читаются на другом устройстве, здесь не найдены: " + status.elsewhere.take(5).joinToString("; "),
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-            OutlinedButton(onClick = { sync.syncSoon() }, enabled = !status.running, modifier = Modifier.weight(1f)) { Text("Сейчас", maxLines = 1) }
-            OutlinedButton(onClick = {
-                scope.launch {
-                    repo.setSyncUri(null)
-                    runCatching {
-                        context.contentResolver.releasePersistableUriPermission(Uri.parse(file), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                    }
-                }
-            }, modifier = Modifier.weight(1f)) { Text("Отключить", maxLines = 1) }
-        }
+    }
+    if (settings.syncDrive && status.error == GoogleDrive.NotSignedIn().message) {
+        OutlinedButton(onClick = { signIn() }, enabled = !signingIn, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Войти снова", maxLines = 1) }
+        signInError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+        OutlinedButton(onClick = { sync.syncSoon() }, enabled = !status.running, modifier = Modifier.weight(1f)) { Text("Сейчас", maxLines = 1) }
+        OutlinedButton(onClick = { disconnect() }, modifier = Modifier.weight(1f)) { Text("Отключить", maxLines = 1) }
+    }
+}
+
+/** What went wrong with Google sign-in, in words; the common causes have their own. */
+private fun describeSignIn(e: Throwable): String {
+    val code = (e as? ApiException)?.statusCode
+    return when (code) {
+        CommonStatusCodes.DEVELOPER_ERROR -> "Google не узнал приложение (код 10): проверьте, что в Google Cloud создан Android-клиент OAuth с именем пакета com.inkreader и SHA-1 из README."
+        CommonStatusCodes.NETWORK_ERROR -> "Нет интернета."
+        CommonStatusCodes.API_NOT_CONNECTED, CommonStatusCodes.SERVICE_DISABLED, 1 ->
+            "На этом устройстве нет сервисов Google Play: используйте синхронизацию через файл."
+        CommonStatusCodes.CANCELED, 12501 -> "Вход отменён."
+        null -> "Не удалось войти: ${e.message ?: e.javaClass.simpleName}"
+        else -> "Не удалось войти (код $code): ${e.message}"
     }
 }

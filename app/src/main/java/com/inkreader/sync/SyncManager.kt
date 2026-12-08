@@ -65,7 +65,11 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
 
     suspend fun syncNow() = mutex.withLock {
         val settings = repo.settings.first()
-        val file = settings.syncUri?.let(Uri::parse) ?: return@withLock
+        val store: SyncStore = when {
+            settings.syncDrive -> DriveStore(context)
+            settings.syncUri != null -> FileStore(context, Uri.parse(settings.syncUri))
+            else -> return@withLock
+        }
         _status.value = _status.value.copy(running = true)
         try {
             // Fingerprints first: they link this device's files to the other device's.
@@ -75,14 +79,12 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
             val all = repo.settings.first().library
             val library = all.filter { it.fp != null }
             val local = localState(library)
-            // Ask the provider (Google Drive...) for its latest copy, not a cached one.
-            runCatching { context.contentResolver.refresh(file, null, null) }
-            val remoteText = read(file)
+            val remoteText = store.read()
             val remote = if (remoteText.isBlank()) SyncState() else
                 runCatching { SyncCodec.decode(remoteText) }.getOrElse { throw IOException("файл синхронизации повреждён или не от MonoRead") }
             val merged = SyncMerge.merge(local, remote)
             val text = SyncCodec.encode(merged)
-            if (text != remoteText) write(file, text)
+            if (text != remoteText) store.write(text)
             val found = apply(all, merged)
             val me = Device.id(context)
             _status.value = Status(
@@ -131,18 +133,6 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
         }
         if (changed) _version.value++
         return found
-    }
-
-    private fun read(file: Uri): String =
-        context.contentResolver.openInputStream(file)?.use { it.bufferedReader().readText() }
-            ?: throw IOException("нет доступа к файлу синхронизации")
-
-    private fun write(file: Uri, text: String) {
-        // "wt" truncates; some cloud providers only know "w" (and truncate anyway).
-        val out = runCatching { context.contentResolver.openOutputStream(file, "wt") }.getOrNull()
-            ?: context.contentResolver.openOutputStream(file, "w")
-            ?: throw IOException("нет доступа к файлу синхронизации")
-        out.use { it.write(text.toByteArray()) }
     }
 }
 

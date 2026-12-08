@@ -12,10 +12,21 @@ android {
         applicationId = "com.inkreader"
         minSdk = 30          // Boox Palma: Android 11
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.7.2"
+        versionCode = 10
+        versionName = "0.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+    }
+
+    // One fixed key for every build: updates install over each other wherever the APK was
+    // built, and Google sign-in (Drive sync) recognises the app by this key's SHA-1.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("monoread-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
@@ -52,6 +63,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("androidx.datastore:datastore-preferences:1.1.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
+    implementation("com.google.android.gms:play-services-auth:21.5.1") // Google sign-in for Drive sync
 
     // Book engines
     implementation("com.artifex.mupdf:fitz:1.28.5")          // PDF, XPS, EPUB, FB2, MOBI, CBZ, TXT, HTML, MD, DOCX/XLSX/PPTX, images (AGPL)

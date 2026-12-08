@@ -1,6 +1,7 @@
 package com.inkreader.settings
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -29,6 +30,10 @@ data class Settings(
     val folders: List<String> = emptyList(),
     /** The shared sync file (a document in Google Drive or another cloud app), or null. */
     val syncUri: String? = null,
+    /** Synced through the app's own hidden folder in the user's Google Drive (signed in). */
+    val syncDrive: Boolean = false,
+    /** The Google account the Drive sync is signed in with, for display. */
+    val syncAccount: String? = null,
 ) {
     /** Last opened books, newest first. */
     val recent: List<RecentBook> get() = library.filter { it.opened > 0 }.sortedByDescending { it.opened }.take(RECENT_COUNT)
@@ -80,6 +85,8 @@ class SettingsRepository(private val context: Context) {
         /** Books removed by hand: a folder rescan doesn't bring them back. */
         val ignored = stringSetPreferencesKey("library_ignored")
         val syncUri = stringPreferencesKey("sync_uri")
+        val syncDrive = booleanPreferencesKey("sync_drive")
+        val syncAccount = stringPreferencesKey("sync_account")
         fun fontSize(p: DisplayProfile) = floatPreferencesKey("font_size_${p.name}")
         fun margin(p: DisplayProfile) = intPreferencesKey("margin_${p.name}")
         fun theme(p: DisplayProfile) = stringPreferencesKey("theme_${p.name}")
@@ -93,6 +100,8 @@ class SettingsRepository(private val context: Context) {
             library = decodeRecent(p[K.recent]),
             folders = p[K.folders].orEmpty().sorted(),
             syncUri = p[K.syncUri],
+            syncDrive = p[K.syncDrive] ?: false,
+            syncAccount = p[K.syncAccount],
             translateTo = p[K.translateTo] ?: "ru",
             text = DisplayProfile.entries.associateWith { prof ->
                 val d = TextSettings.default(prof)
@@ -187,7 +196,14 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setSyncUri(uri: String?) = context.dataStore.edit {
-        if (uri == null) it.remove(K.syncUri) else it[K.syncUri] = uri
+        if (uri == null) it.remove(K.syncUri) else { it[K.syncUri] = uri; it[K.syncDrive] = false }
+    }
+
+    /** Turns the Google Drive sync on (with the account's name, if known) or off. */
+    suspend fun setSyncDrive(on: Boolean, account: String? = null) = context.dataStore.edit {
+        it[K.syncDrive] = on
+        if (on) it.remove(K.syncUri)
+        if (account != null) it[K.syncAccount] = account else if (!on) it.remove(K.syncAccount)
     }
 
     /** Removes a book from the recent list only; it stays in the library. */
