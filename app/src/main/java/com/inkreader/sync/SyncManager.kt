@@ -27,7 +27,18 @@ import java.io.IOException
  * writes the result back and applies what came from the other device.
  */
 class SyncManager(private val context: Context, private val repo: SettingsRepository) {
-    data class Status(val running: Boolean = false, val lastOk: Long = 0, val error: String? = null)
+    /**
+     * [inFile]: books in the sync file; [matched]: of those, found in this device's library;
+     * [elsewhere]: titles read on another device that this device doesn't have.
+     */
+    data class Status(
+        val running: Boolean = false,
+        val lastOk: Long = 0,
+        val error: String? = null,
+        val inFile: Int = 0,
+        val matched: Int = 0,
+        val elsewhere: List<String> = emptyList(),
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
@@ -61,16 +72,25 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
             for (b in settings.library) if (b.fp == null && (b.posAt > 0 || b.opened > 0)) {
                 BookId.of(context, Uri.parse(b.uri))?.let { repo.setFingerprint(b.uri, it) }
             }
-            val library = repo.settings.first().library.filter { it.fp != null }
+            val all = repo.settings.first().library
+            val library = all.filter { it.fp != null }
             val local = localState(library)
+            // Ask the provider (Google Drive...) for its latest copy, not a cached one.
+            runCatching { context.contentResolver.refresh(file, null, null) }
             val remoteText = read(file)
             val remote = if (remoteText.isBlank()) SyncState() else
                 runCatching { SyncCodec.decode(remoteText) }.getOrElse { throw IOException("файл синхронизации повреждён или не от MonoRead") }
             val merged = SyncMerge.merge(local, remote)
             val text = SyncCodec.encode(merged)
             if (text != remoteText) write(file, text)
-            apply(library, merged)
-            _status.value = Status(running = false, lastOk = System.currentTimeMillis())
+            val found = apply(all, merged)
+            val me = Device.id(context)
+            _status.value = Status(
+                running = false, lastOk = System.currentTimeMillis(),
+                inFile = merged.books.size, matched = found.size,
+                elsewhere = merged.books.values.filter { it.fp !in found && it.posDevice != me }
+                    .sortedByDescending { it.posAt }.map { it.title },
+            )
         } catch (e: Exception) {
             _status.value = _status.value.copy(running = false, error = e.message ?: e.javaClass.simpleName)
         }
@@ -79,7 +99,7 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
     /** This device's books that have something to share: a position or notes. */
     private fun localState(library: List<RecentBook>): SyncState {
         val books = library.groupBy { it.fp!! }.mapNotNull { (fp, copies) ->
-            val newest = copies.maxBy { it.posAt }
+            val newest = copies.maxWith(compareBy<RecentBook>({ it.progress }, { it.posAt }))
             val notes = copies.map { AnnotationStore(context, it.uri).load() }.reduce(SyncMerge::mergeNotes)
             if (newest.posAt == 0L && notes.isEmpty) null
             else fp to SyncBook(fp, newest.title, newest.author, newest.progress, newest.page,
@@ -88,10 +108,18 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
         return SyncState(books.toMap())
     }
 
-    private suspend fun apply(library: List<RecentBook>, merged: SyncState) {
-        val positions = merged.books.mapValues { (_, s) ->
-            RecentBook("", s.title, s.page, s.progress, s.author, posAt = s.posAt, posDevice = s.posDevice, posDeviceName = s.posDeviceName)
-        }
+    /** Applies the merged state to this device; returns the fingerprints of the books it found here. */
+    private suspend fun apply(library: List<RecentBook>, merged: SyncState): Set<String> {
+        // Each local book takes the furthest position among the shared entries for the same
+        // book: the same file, or (a different file of it) the same title and author.
+        val found = mutableSetOf<String>()
+        val positions = library.mapNotNull { b ->
+            val same = merged.books.values.filter { SyncMerge.sameBook(it, b.fp, b.title, b.author) }
+            same.forEach { found += it.fp }
+            same.reduceOrNull(SyncMerge::further)?.let { s ->
+                b.uri to RecentBook("", s.title, s.page, s.progress, s.author, posAt = s.posAt, posDevice = s.posDevice, posDeviceName = s.posDeviceName)
+            }
+        }.toMap()
         repo.applySyncedPositions(positions)
         var changed = false
         for (b in library) {
@@ -102,6 +130,7 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
             if (result != mine) { store.save(result); changed = true }
         }
         if (changed) _version.value++
+        return found
     }
 
     private fun read(file: Uri): String =

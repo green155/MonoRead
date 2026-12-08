@@ -13,6 +13,13 @@ class SyncMergeTest {
     private fun book(progress: Float, posAt: Long, notes: Annotations = Annotations(), device: String = "phone") =
         SyncBook("fp", "Яма", "Куприн", progress, (progress * 100).toInt(), posAt, device, device, notes)
 
+    @Test fun furtherPositionWinsEvenIfOlder() {
+        val palma = book(0.5f, now - 1000, device = "palma")
+        val phone = book(0.2f, now, device = "phone")
+        assertEquals(0.5f, SyncMerge.mergeBook(phone, palma).progress)
+        assertEquals(0.5f, SyncMerge.mergeBook(palma, phone).progress)
+    }
+
     @Test fun newerPositionWins() {
         val phone = book(0.2f, now - 1000, device = "phone")
         val palma = book(0.5f, now, device = "palma")
@@ -53,5 +60,13 @@ class SyncMergeTest {
         val a = SyncState(mapOf("x" to book(0.1f, now).copy(fp = "x")))
         val b = SyncState(mapOf("y" to book(0.3f, now).copy(fp = "y")))
         assertEquals(setOf("x", "y"), SyncMerge.merge(a, b).books.keys)
+    }
+
+    @Test fun differentFileOfTheSameBookMatchesByTitle() {
+        val s = book(0.4f, now).copy(fp = "palma-fp", title = "Anthony Kiedis-Scar_Tissue-2004eng")
+        assertTrue(SyncMerge.sameBook(s, "phone-fp", "Anthony Kiedis - Scar Tissue 2004eng", null))
+        assertTrue(SyncMerge.sameBook(s, "palma-fp", "другое", null))
+        assertTrue(!SyncMerge.sameBook(s, "phone-fp", "Scar Tissue", null))
+        assertTrue(!SyncMerge.sameBook(s, "phone-fp", "Anthony Kiedis-Scar_Tissue-2004eng", "Другой Автор"))
     }
 }

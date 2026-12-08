@@ -5,7 +5,7 @@ import com.inkreader.settings.Annotations
 /**
  * What devices share about one book, keyed by the book's content fingerprint (the same file
  * on the phone and on the Palma has different paths but the same fingerprint).
- * Position: the newest one wins ([posAt]). Notes: merged one by one.
+ * Position: the furthest one wins ([progress]). Notes: merged one by one.
  */
 data class SyncBook(
     val fp: String,
@@ -22,6 +22,22 @@ data class SyncBook(
 data class SyncState(val books: Map<String, SyncBook> = emptyMap())
 
 object SyncMerge {
+    /**
+     * Whether a shared entry is this device's book: the same file, or a different file of
+     * the same book (same title, and the same author when both are known). Positions of a
+     * different file are taken by percent, which is what the reader uses for reflowable books.
+     */
+    fun sameBook(s: SyncBook, fp: String?, title: String, author: String?): Boolean {
+        if (fp != null && s.fp == fp) return true
+        val t = norm(title)
+        if (t.length < 3 || t != norm(s.title)) return false
+        val a = author?.let(::norm).orEmpty()
+        val b = s.author?.let(::norm).orEmpty()
+        return a.isEmpty() || b.isEmpty() || a == b
+    }
+
+    private fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+
     fun merge(a: SyncState, b: SyncState): SyncState {
         val keys = a.books.keys + b.books.keys
         return SyncState(keys.associateWith { k ->
@@ -35,8 +51,12 @@ object SyncMerge {
         })
     }
 
+    /** Of two positions the further one wins; at the same place, the later one. */
+    fun further(a: SyncBook, b: SyncBook) =
+        if (b.progress > a.progress || (b.progress == a.progress && b.posAt > a.posAt)) b else a
+
     fun mergeBook(a: SyncBook, b: SyncBook): SyncBook {
-        val pos = if (b.posAt > a.posAt) b else a
+        val pos = further(a, b)
         return pos.copy(
             title = pos.title.ifBlank { a.title.ifBlank { b.title } },
             author = pos.author ?: a.author ?: b.author,

@@ -458,7 +458,14 @@ private fun SyncSection(settings: Settings, repo: SettingsRepository) {
         }
     } else {
         val name = remember(file) { DocumentOpener.displayName(context, Uri.parse(file)) }
-        Text("Файл: $name", style = MaterialTheme.typography.bodyMedium)
+        val where = remember(file) {
+            when (Uri.parse(file).authority) {
+                "com.google.android.apps.docs.storage" -> "Google Диск"
+                "com.android.externalstorage.documents", "com.android.providers.downloads.documents" -> "память устройства"
+                else -> Uri.parse(file).authority.orEmpty()
+            }
+        }
+        Text("Файл: $name ($where)", style = MaterialTheme.typography.bodyMedium)
         val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
         Text(
             when {
@@ -469,6 +476,13 @@ private fun SyncSection(settings: Settings, repo: SettingsRepository) {
             },
             style = MaterialTheme.typography.bodySmall,
         )
+        if (status.lastOk > 0 && status.error == null) {
+            Text("В файле книг: ${status.inFile}, из них есть здесь: ${status.matched}", style = MaterialTheme.typography.bodySmall)
+            if (status.elsewhere.isNotEmpty()) Text(
+                "Читаются на другом устройстве, здесь не найдены: " + status.elsewhere.take(5).joinToString("; "),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
             OutlinedButton(onClick = { sync.syncSoon() }, enabled = !status.running, modifier = Modifier.weight(1f)) { Text("Сейчас", maxLines = 1) }
             OutlinedButton(onClick = {

@@ -173,10 +173,11 @@ class SettingsRepository(private val context: Context) {
      * Takes positions that are newer on another device. [positions]: fingerprint -> book from
      * the sync file. The book also moves up in "recent" (it was read there).
      */
+    /** [positions]: by book uri, the furthest shared position; taken if it is further than here. */
     suspend fun applySyncedPositions(positions: Map<String, RecentBook>) = context.dataStore.edit { p ->
         p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).map { b ->
-            val r = b.fp?.let { positions[it] }
-            if (r == null || r.posAt <= b.posAt) b
+            val r = positions[b.uri]
+            if (r == null || r.progress < b.progress || (r.progress == b.progress && r.posAt <= b.posAt)) b
             else b.copy(
                 progress = r.progress, page = r.page, posAt = r.posAt, posDevice = r.posDevice,
                 posDeviceName = r.posDeviceName, opened = maxOf(b.opened, r.posAt),

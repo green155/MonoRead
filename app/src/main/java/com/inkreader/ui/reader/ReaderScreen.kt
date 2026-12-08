@@ -306,9 +306,10 @@ private fun Reader(
         if (settings.library.firstOrNull { it.uri == uri.toString() }?.fp == null) {
             withContext(Dispatchers.IO) { BookId.of(context, uri) }?.let { repo.setFingerprint(uri.toString(), it) }
         }
+        // The other device may have read further since the app last synced.
+        sync.syncSoon()
     }
     DisposableEffect(uri) { onDispose { sync.syncSoon() } }
-    val openedAt = remember(uri) { System.currentTimeMillis() }
     var remoteDismissed by remember(uri) { mutableStateOf(0L) }
     val entry = settings.library.firstOrNull { it.uri == uri.toString() }
     val thisDevice = remember { Device.id(context) }
@@ -617,7 +618,7 @@ private fun Reader(
         }
         // The other device read further while this book was open here.
         entry?.takeIf { e ->
-            ready && e.posDevice != thisDevice && e.posAt > openedAt && e.posAt > remoteDismissed &&
+            ready && e.posDevice != thisDevice && e.posAt > remoteDismissed &&
                 abs(pageOf(e.page, e.progress) - page) > 1 && hitIndex < 0 && !menuVisible
         }?.let { e ->
             val target = pageOf(e.page, e.progress)
