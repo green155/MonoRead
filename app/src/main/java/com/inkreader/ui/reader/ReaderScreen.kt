@@ -558,7 +558,8 @@ private fun Reader(
         val zonesRef = rememberUpdatedState(settings.tapZones to settings.leftHanded)
         val gestures = Modifier
             // Restarted on relayout: toBitmap() reads that layout's page cache.
-            .pointerInput(doc, layoutVersion, margin) {
+            // Restarted with every new page cache (re-layout, darkness): toBitmap() reads it.
+            .pointerInput(doc, renderVersion, margin) {
                 detectTapGestures(
                     // Long press belongs to text selection, never a page turn. On the footer line
                     // (no text there) it clears e-ink ghosting.
@@ -598,7 +599,7 @@ private fun Reader(
             )
 
         val pageOverlaysRef = rememberUpdatedState(pageOverlays)
-        val selectGestures = if (!doc.hasText) Modifier else Modifier.pointerInput(doc, layoutVersion) {
+        val selectGestures = if (!doc.hasText) Modifier else Modifier.pointerInput(doc, renderVersion) {
             detectDragGesturesAfterLongPress(
                 onDragStart = start@{ pos ->
                     val b = toBitmap(pos) ?: return@start

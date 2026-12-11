@@ -125,7 +125,7 @@ class MuPdfDocument private constructor(
     @Synchronized
     override fun pageText(index: Int): String = withPage(index) { page ->
         val st = page.toStructuredText()
-        try { st.asText() } finally { st.destroy() }
+        try { TextFix.dehyphenate(st.asText()) } finally { st.destroy() }
     }
 
     @Synchronized
@@ -150,7 +150,7 @@ class MuPdfDocument private constructor(
                 // Its returned quad's corners sit on line edges and would leak into the line above.
                 st.snapSelection(a, b, StructuredText.SELECT_WORDS) ?: return@withPage null
                 val quads = st.highlight(a, b) ?: return@withPage null
-                val text = st.copy(a, b)?.trim().orEmpty()
+                val text = TextFix.dehyphenate(st.copy(a, b)?.trim().orEmpty())
                 if (text.isEmpty() || quads.isEmpty()) null
                 else TextSelection(text.replace(Regex("\\s+"), " "), quads.map { it.box(m) })
             } finally { st.destroy() }
@@ -202,9 +202,9 @@ class MuPdfDocument private constructor(
                         .filter { !it.lines.isNullOrEmpty() && it.bbox.y1 > fromY }
                         .sortedBy { it.bbox.y0 }
                         .forEach { b ->
-                            val text = b.lines.joinToString(" ") { line ->
+                            val text = TextFix.dehyphenate(b.lines.joinToString("\n") { line ->
                                 buildString { line.chars.orEmpty().forEach { appendCodePoint(it.c) } }.trim()
-                            }.replace(WS, " ").trim()
+                            }).replace(WS, " ").trim()
                             if (text.isNotEmpty()) blocks += text
                         }
                 } finally { st.destroy() }
