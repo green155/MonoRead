@@ -50,14 +50,18 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
     val version: StateFlow<Int> = _version
 
     /** Sync now, in the background (app start, app goes to background, book closed). */
-    fun syncSoon() {
-        scope.launch { runCatching { syncNow() } }
+    fun syncSoon(force: Boolean = false) {
+        scope.launch { runCatching { syncNow(force) } }
     }
 
     /** Safe to call from any thread: the work itself runs on the IO dispatcher. */
-    suspend fun syncNow(): Unit = withContext(Dispatchers.IO) { syncLocked() }
+    suspend fun syncNow(force: Boolean = false): Unit = withContext(Dispatchers.IO) { syncLocked(force) }
 
-    private suspend fun syncLocked() = mutex.withLock {
+    /** This device's state at the last successful sync, and when: see [SKIP_WINDOW_MS]. */
+    private var lastLocal: String? = null
+    private var lastAt = 0L
+
+    private suspend fun syncLocked(force: Boolean) = mutex.withLock {
         val settings = repo.settings.first()
         val store: SyncStore = when {
             settings.syncDrive -> DriveStore(context)
@@ -73,6 +77,14 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
             val all = repo.settings.first().library
             val library = all.filter { it.fp != null }
             val local = localState(library)
+            // Opening the app and then a book a few seconds later, or closing a book and then
+            // the screen, would sync twice with nothing new here: one request is enough.
+            // (The key includes where the sync goes: a newly chosen place is always synced.)
+            val localText = (if (settings.syncDrive) "drive" else settings.syncUri) + SyncCodec.encode(local)
+            if (!force && localText == lastLocal && System.currentTimeMillis() - lastAt < SKIP_WINDOW_MS) {
+                _status.value = _status.value.copy(running = false)
+                return@withLock
+            }
             val remoteText = store.read()
             val remote = if (remoteText.isBlank()) SyncState() else
                 runCatching { SyncCodec.decode(remoteText) }.getOrElse { throw IOException("файл синхронизации повреждён или не от MonoRead") }
@@ -80,6 +92,8 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
             val text = SyncCodec.encode(merged)
             if (text != remoteText) store.write(text)
             val found = apply(all, merged)
+            lastLocal = localText
+            lastAt = System.currentTimeMillis()
             val me = Device.id(context)
             _status.value = Status(
                 running = false, lastOk = System.currentTimeMillis(),
@@ -129,6 +143,8 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
         return found
     }
 }
+
+private const val SKIP_WINDOW_MS = 30_000L
 
 /** The sync file: {"app":"MonoRead","version":1,"books":{fingerprint:{...}}}. */
 object SyncCodec {

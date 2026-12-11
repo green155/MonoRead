@@ -583,7 +583,7 @@ private fun Reader(
             }
             if (ready) Footer(
                 chapter = toc?.lastOrNull { it.page in 0..page }?.title ?: title,
-                page = page, count = pageCount, colors = colors,
+                page = page, count = pageCount, colors = colors, ticking = profile == DisplayProfile.COLOR,
                 modifier = Modifier.height(footer).padding(horizontal = margin.coerceAtLeast(12.dp)),
             )
         }
@@ -796,13 +796,15 @@ private fun PageImage(
 
 
 @Composable
-private fun Footer(chapter: String, page: Int, count: Int, colors: PageColors, modifier: Modifier) {
+private fun Footer(chapter: String, page: Int, count: Int, colors: PageColors, ticking: Boolean, modifier: Modifier) {
     val percent = if (count <= 1) 100 else (page * 100) / (count - 1)
-    // Clock updates once a minute: cheap on e-ink.
-    val time by produceState(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())) {
-        while (true) {
-            value = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
+    // On a color screen the clock ticks every minute. On e-ink it is set when the page turns:
+    // a still page then costs no power at all, while a ticking clock would update the panel.
+    val time by produceState(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date()), page, ticking) {
+        value = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
+        while (ticking) {
             delay(60_000L - System.currentTimeMillis() % 60_000L)
+            value = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
         }
     }
     val style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, color = colors.ink.copy(alpha = 0.75f))

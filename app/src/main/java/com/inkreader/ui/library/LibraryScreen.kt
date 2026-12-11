@@ -546,7 +546,7 @@ private fun SyncSection(settings: Settings, repo: SettingsRepository) {
         signInError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-        OutlinedButton(onClick = { sync.syncSoon() }, enabled = !status.running, modifier = Modifier.weight(1f)) { Text("Сейчас", maxLines = 1) }
+        OutlinedButton(onClick = { sync.syncSoon(force = true) }, enabled = !status.running, modifier = Modifier.weight(1f)) { Text("Сейчас", maxLines = 1) }
         OutlinedButton(onClick = { disconnect() }, modifier = Modifier.weight(1f)) { Text("Отключить", maxLines = 1) }
     }
 }
