@@ -84,7 +84,6 @@ import com.inkreader.ui.theme.LocalDisplayProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import android.app.Activity
 import androidx.activity.result.IntentSenderRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.common.api.ApiException
@@ -463,7 +462,13 @@ private fun SyncSection(settings: Settings, repo: SettingsRepository) {
         scope.launch {
             runCatching { GoogleDrive.resultFromIntent(context, res.data) }
                 .onSuccess { signedIn(it) }
-                .onFailure { signingIn = false; signInError = if (res.resultCode == Activity.RESULT_OK) describeSignIn(it) else null }
+                .onFailure {
+                    // Shown even when Google just closed its window: picking an account and
+                    // coming back with nothing is what a sign-in that Google refused looks like.
+                    android.util.Log.w("MonoRead", "Google sign-in failed, result ${res.resultCode}", it)
+                    signingIn = false
+                    signInError = if (res.data == null) "Google закрыл окно входа без ответа. $SETUP_HINT" else describeSignIn(it)
+                }
         }
     }
     fun signIn() {
@@ -547,14 +552,18 @@ private fun SyncSection(settings: Settings, repo: SettingsRepository) {
 }
 
 /** What went wrong with Google sign-in, in words; the common causes have their own. */
+private const val SETUP_HINT = "Проверьте в Google Cloud Console: включён Google Drive API; в Data access добавлено право drive.appdata; " +
+    "в Audience приложение опубликовано (или ваш адрес добавлен в Test users); в Clients есть клиент типа Android " +
+    "с пакетом com.inkreader и SHA-1 A0:50:D2:BD:82:19:FA:81:67:A2:46:E1:BF:0F:6F:79:F2:94:67:DF."
+
 private fun describeSignIn(e: Throwable): String {
     val code = (e as? ApiException)?.statusCode
     return when (code) {
-        CommonStatusCodes.DEVELOPER_ERROR -> "Google не узнал приложение (код 10): проверьте, что в Google Cloud создан Android-клиент OAuth с именем пакета com.inkreader и SHA-1 из README."
+        CommonStatusCodes.DEVELOPER_ERROR -> "Google не узнал приложение (код 10). $SETUP_HINT"
         CommonStatusCodes.NETWORK_ERROR -> "Нет интернета."
         CommonStatusCodes.API_NOT_CONNECTED, CommonStatusCodes.SERVICE_DISABLED, 1 ->
             "На этом устройстве нет сервисов Google Play: используйте синхронизацию через файл."
-        CommonStatusCodes.CANCELED, 12501 -> "Вход отменён."
+        CommonStatusCodes.CANCELED, 12501 -> "Вход не завершён (код $code). Если вы его не отменяли: $SETUP_HINT"
         null -> "Не удалось войти: ${e.message ?: e.javaClass.simpleName}"
         else -> "Не удалось войти (код $code): ${e.message}"
     }
