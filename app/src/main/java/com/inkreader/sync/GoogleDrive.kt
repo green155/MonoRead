@@ -7,7 +7,9 @@ import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -79,7 +81,10 @@ class DriveStore(private val context: Context) : SyncStore {
         return if (files.length() == 0) null else files.getJSONObject(0).getString("id")
     }
 
-    private suspend fun call(method: String, url: String, body: String? = null, type: String? = null, override: String? = null): Response {
+    private suspend fun call(method: String, url: String, body: String? = null, type: String? = null, override: String? = null): Response =
+        withContext(Dispatchers.IO) { callIo(method, url, body, type, override) }
+
+    private suspend fun callIo(method: String, url: String, body: String?, type: String?, override: String?): Response {
         val first = http(method, url, token(), body, type, override)
         if (first.code != 401) return first.check()
         // The token expired or was revoked: drop it and ask Google for a fresh one, once.

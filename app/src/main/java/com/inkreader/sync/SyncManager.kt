@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -63,7 +64,10 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
         pending = scope.launch { delay(60_000); runCatching { syncNow() } }
     }
 
-    suspend fun syncNow() = mutex.withLock {
+    /** Safe to call from any thread: the work itself runs on the IO dispatcher. */
+    suspend fun syncNow(): Unit = withContext(Dispatchers.IO) { syncLocked() }
+
+    private suspend fun syncLocked() = mutex.withLock {
         val settings = repo.settings.first()
         val store: SyncStore = when {
             settings.syncDrive -> DriveStore(context)
