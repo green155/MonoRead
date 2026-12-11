@@ -487,6 +487,19 @@ private fun Reader(
         suspend fun bitmapFor(i: Int): Bitmap =
             cache.get(i) ?: withContext(Dispatchers.Default) { Darken.apply(doc.render(i, wPx, hPx), darkness) }.also { cache.put(i, it) }
 
+        // Screen kept on for a while after each page turn (the phone's own timeout is often too short to read a page).
+        val awake = settings.awake[profile] ?: Settings.defaultAwake(profile)
+        val window = (context as? android.app.Activity)?.window
+        LaunchedEffect(page, awake, window) {
+            if (window == null) return@LaunchedEffect
+            if (awake == 0) { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); return@LaunchedEffect }
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (awake > 0) {
+                kotlinx.coroutines.delay(awake * 60_000L)
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+        DisposableEffect(window) { onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) } }
         LaunchedEffect(page, renderVersion) {
             if (!ready) return@LaunchedEffect
             for (n in listOf(page + 1, page - 1)) if (n in 0 until pageCount && cache.get(n) == null) runCatching { bitmapFor(n) }

@@ -45,6 +45,11 @@ data class Settings(
     val covers: Boolean = true,
     /** Named text looks the user saved, per display profile. */
     val presets: Map<DisplayProfile, List<Preset>> = emptyMap(),
+    /**
+     * While reading, minutes the screen stays on after the last page turn, per profile:
+     * 0 = the phone's own timeout, [AWAKE_ALWAYS] = never off while a book is open.
+     */
+    val awake: Map<DisplayProfile, Int> = DisplayProfile.entries.associateWith { defaultAwake(it) },
 ) {
     /** Every collection name in use, sorted. */
     val collections: List<String> get() = library.flatMap { it.collections }.distinct().sortedBy { it.lowercase() }
@@ -52,7 +57,12 @@ data class Settings(
     /** Last opened books, newest first. */
     val recent: List<RecentBook> get() = library.filter { it.opened > 0 }.sortedByDescending { it.opened }.take(RECENT_COUNT)
 
-    companion object { const val RECENT_COUNT = 8 }
+    companion object {
+        const val AWAKE_ALWAYS = -1
+        val AWAKE_CHOICES = listOf(0, 5, 10, 30, AWAKE_ALWAYS)
+        fun defaultAwake(p: DisplayProfile) = if (p == DisplayProfile.COLOR) 10 else 0
+        const val RECENT_COUNT = 8
+    }
 }
 
 /** Page colours. AUTO follows the phone's dark theme. SEPIA is offered on colour screens only. */
@@ -189,6 +199,7 @@ class SettingsRepository(private val context: Context) {
         val invertVolume = booleanPreferencesKey("invert_volume")
         val covers = booleanPreferencesKey("library_covers")
         fun presets(p: DisplayProfile) = stringPreferencesKey("presets_${p.name}")
+        fun awake(p: DisplayProfile) = intPreferencesKey("awake_${p.name}")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { p ->
@@ -207,6 +218,7 @@ class SettingsRepository(private val context: Context) {
             invertVolume = p[K.invertVolume] ?: false,
             covers = p[K.covers] ?: true,
             presets = DisplayProfile.entries.associateWith { Preset.decode(p[K.presets(it)], it) },
+            awake = DisplayProfile.entries.associateWith { p[K.awake(it)] ?: Settings.defaultAwake(it) },
             text = DisplayProfile.entries.associateWith { prof ->
                 val d = TextSettings.default(prof)
                 TextSettings(
@@ -251,6 +263,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun setLeftHanded(on: Boolean) = context.dataStore.edit { it[K.leftHanded] = on }
     suspend fun setInvertVolume(on: Boolean) = context.dataStore.edit { it[K.invertVolume] = on }
     suspend fun setCovers(on: Boolean) = context.dataStore.edit { it[K.covers] = on }
+    suspend fun setAwake(profile: DisplayProfile, minutes: Int) = context.dataStore.edit { it[K.awake(profile)] = minutes }
 
     /** Saves [text] under [name] (replacing a preset of that name). */
     suspend fun savePreset(profile: DisplayProfile, name: String, text: TextSettings) = context.dataStore.edit {

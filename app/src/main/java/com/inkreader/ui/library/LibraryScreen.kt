@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -573,6 +574,8 @@ private fun SettingsDialog(settings: Settings, repo: SettingsRepository, onDismi
                 }
                 Text("Очистить экран сейчас: долгое нажатие на нижнюю строку страницы.", style = MaterialTheme.typography.bodySmall)
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                AwakeSection(settings, repo)
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 TapZonesSection(settings, repo)
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 SyncSection(settings, repo)
@@ -737,6 +740,26 @@ private fun describeSignIn(e: Throwable): String {
 }
 
 /** 3×3 grid over the page: each cell switches Назад → Вперёд → Меню on tap. */
+/** How long the screen stays on while reading, for the current display profile. */
+@Composable
+private fun AwakeSection(settings: Settings, repo: SettingsRepository) {
+    val scope = rememberCoroutineScope()
+    val profile = LocalDisplayProfile.current
+    val current = settings.awake[profile] ?: Settings.defaultAwake(profile)
+    Text("Экран при чтении гаснет", style = MaterialTheme.typography.titleSmall)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Settings.AWAKE_CHOICES.forEach { m ->
+            FilterChip(
+                selected = current == m,
+                onClick = { scope.launch { repo.setAwake(profile, m) } },
+                label = { Text(when (m) { 0 -> "Как в системе"; Settings.AWAKE_ALWAYS -> "Никогда"; else -> "$m мин" }) },
+            )
+        }
+    }
+    Text("Отсчёт идёт от последнего перелистывания. Для ${if (profile == DisplayProfile.EINK) "e-ink" else "цветного экрана"}.",
+        style = MaterialTheme.typography.bodySmall)
+}
+
 @Composable
 private fun TapZonesSection(settings: Settings, repo: SettingsRepository) {
     val scope = rememberCoroutineScope()
