@@ -240,7 +240,6 @@ private fun Reader(
             val n = change(store.load())
             store.save(n)
             withContext(Dispatchers.Main) { notes = n }
-            sync.requestSync()
         }
     }
 
@@ -349,7 +348,6 @@ private fun Reader(
     LaunchedEffect(page, ready) {
         if (!ready) return@LaunchedEffect
         repo.touchBook(RecentBook(uri.toString(), title, page, progressOf(page, pageCount), doc.author))
-        sync.requestSync()
         if (profile == DisplayProfile.EINK && settings.fullRefreshEvery > 0) {
             turnsSinceFull++
             if (turnsSinceFull >= settings.fullRefreshEvery) {

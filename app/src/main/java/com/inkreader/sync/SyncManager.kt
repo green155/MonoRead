@@ -8,9 +8,7 @@ import com.inkreader.settings.RecentBook
 import com.inkreader.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -43,7 +41,6 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
-    private var pending: Job? = null
 
     private val _status = MutableStateFlow(Status())
     val status: StateFlow<Status> = _status
@@ -54,14 +51,7 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
 
     /** Sync now, in the background (app start, app goes to background, book closed). */
     fun syncSoon() {
-        pending?.cancel(); pending = null
         scope.launch { runCatching { syncNow() } }
-    }
-
-    /** Sync within a minute; repeated calls meanwhile are merged into that one sync. */
-    fun requestSync() {
-        if (pending?.isActive == true) return
-        pending = scope.launch { delay(60_000); runCatching { syncNow() } }
     }
 
     /** Safe to call from any thread: the work itself runs on the IO dispatcher. */
