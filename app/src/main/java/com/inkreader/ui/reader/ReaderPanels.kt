@@ -117,6 +117,22 @@ object TextActions {
         translate(context, text)
     }
 
+    /**
+     * A dictionary: the apps that offer an action on selected text (dictionaries, Google
+     * Translate's popup, Wikipedia...), else a web search for the definition.
+     */
+    fun define(context: Context, text: String) {
+        val word = text.trim().trim { !it.isLetterOrDigit() }.ifBlank { text.trim() }
+        val pt = Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain")
+            .putExtra(Intent.EXTRA_PROCESS_TEXT, word)
+            .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+        val apps = context.packageManager.queryIntentActivities(pt, 0)
+        if (apps.isNotEmpty()) {
+            try { context.startActivity(Intent.createChooser(pt, "Словарь")); return } catch (_: ActivityNotFoundException) {}
+        }
+        openUrl(context, "https://www.google.com/search?q=" + Uri.encode("определение $word"))
+    }
+
     fun openUrl(context: Context, url: String) {
         try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: ActivityNotFoundException) {
             Toast.makeText(context, "Нет приложения для ссылки", Toast.LENGTH_SHORT).show()
@@ -145,19 +161,20 @@ fun SelectionBar(
     onHighlight: () -> Unit,
     onNote: () -> Unit,
     onTranslate: () -> Unit,
+    onDefine: () -> Unit,
     onShare: () -> Unit,
 ) {
     ActionBar(modifier, listOf(
-        "Перевести" to onTranslate, "Выделить" to onHighlight, "Заметка" to onNote,
+        "Перевести" to onTranslate, "Словарь" to onDefine, "Выделить" to onHighlight, "Заметка" to onNote,
         "Копировать" to onCopy, "Поделиться" to onShare,
     ))
 }
 
 /** Bar for a long press on an existing highlight. */
 @Composable
-fun HighlightBar(modifier: Modifier, hasNote: Boolean, onNote: () -> Unit, onCopy: () -> Unit, onTranslate: () -> Unit, onDelete: () -> Unit) {
+fun HighlightBar(modifier: Modifier, hasNote: Boolean, onNote: () -> Unit, onCopy: () -> Unit, onTranslate: () -> Unit, onDelete: () -> Unit, onStyle: () -> Unit) {
     ActionBar(modifier, listOf(
-        (if (hasNote) "Заметка" else "Добавить заметку") to onNote, "Копировать" to onCopy,
+        (if (hasNote) "Заметка" else "Добавить заметку") to onNote, "Стиль" to onStyle, "Копировать" to onCopy,
         "Перевести" to onTranslate, "Удалить" to onDelete,
     ))
 }
@@ -589,4 +606,98 @@ private fun importFonts(context: Context, fonts: com.inkreader.engine.BookFonts,
         if (ok) families += "user:" + com.inkreader.engine.BookFonts.familyOf(target.nameWithoutExtension) else target.delete()
     }
     return families.toList()
+}
+
+/** Go to a page number or a percentage ("120" or "45%"). */
+@Composable
+fun GoToDialog(page: Int, count: Int, onDismiss: () -> Unit, onGo: (Int) -> Unit) {
+    var input by remember { mutableStateOf("") }
+    val target = parseGoTo(input, count)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Перейти") },
+        text = {
+            Column {
+                Text("Сейчас страница ${page + 1} из $count. Номер страницы или процент, например 120 или 45%.",
+                    style = MaterialTheme.typography.bodySmall)
+                androidx.compose.material3.OutlinedTextField(
+                    input, { input = it }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Text),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { target?.let(onGo) }),
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { target?.let(onGo) }, enabled = target != null) { Text("Перейти") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
+/** "120" -> page index 119; "45%" or "45 %" -> that share of the book. Null if not a number. */
+fun parseGoTo(input: String, count: Int): Int? {
+    val t = input.trim().replace(',', '.')
+    if (t.isEmpty() || count <= 0) return null
+    return if (t.endsWith("%")) {
+        val p = t.dropLast(1).trim().toFloatOrNull() ?: return null
+        ((p.coerceIn(0f, 100f) / 100f) * (count - 1)).let { kotlin.math.round(it).toInt() }
+    } else {
+        val n = t.toIntOrNull() ?: return null
+        (n - 1).coerceIn(0, count - 1)
+    }
+}
+
+/** While reading aloud: speed and stop. */
+@Composable
+fun ReadAloudBar(modifier: Modifier, rate: Float, onRate: (Float) -> Unit, onStop: () -> Unit) {
+    Surface(modifier, color = MaterialTheme.colorScheme.surface) {
+        Column {
+            androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp)) {
+                Text("Читаю вслух", modifier = Modifier.weight(1f))
+                TextButton(onClick = { onRate((rate - 0.25f).coerceAtLeast(0.5f)) }) { Text("−") }
+                Text("×" + "%.2f".format(rate).trimEnd('0').trimEnd('.', ','))
+                TextButton(onClick = { onRate((rate + 0.25f).coerceAtMost(2.5f)) }) { Text("+") }
+                TextButton(onClick = onStop) { Text("Стоп") }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        }
+    }
+}
+
+/** Stars (tap the same star again to clear) and a few words about the book. */
+@Composable
+fun ReviewDialog(title: String, rating: Int, review: String, onDismiss: () -> Unit, onSave: (Int, String) -> Unit) {
+    var stars by remember { mutableStateOf(rating) }
+    var text by remember { mutableStateOf(review) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column {
+                androidx.compose.foundation.layout.Row {
+                    for (i in 1..5) TextButton(onClick = { stars = if (stars == i) 0 else i }) {
+                        Text(if (i <= stars) "★" else "☆", style = MaterialTheme.typography.headlineSmall)
+                    }
+                }
+                androidx.compose.material3.OutlinedTextField(
+                    text, { text = it }, placeholder = { Text("Отзыв: что запомнилось") },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp), minLines = 3, maxLines = 8,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(stars, text) }) { Text("Сохранить") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
+/** On the last page of a book that has no rating yet. */
+@Composable
+fun BookEndBar(modifier: Modifier, onRate: () -> Unit, onClose: () -> Unit) {
+    Surface(modifier, color = MaterialTheme.colorScheme.surface) {
+        Column {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+                TextButton(onClick = onRate, modifier = Modifier.weight(1f)) { Text("Конец книги · оценить") }
+                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Скрыть") }
+            }
+        }
+    }
 }

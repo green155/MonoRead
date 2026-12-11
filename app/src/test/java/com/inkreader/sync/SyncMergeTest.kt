@@ -69,4 +69,16 @@ class SyncMergeTest {
         assertTrue(!SyncMerge.sameBook(s, "phone-fp", "Scar Tissue", null))
         assertTrue(!SyncMerge.sameBook(s, "phone-fp", "Anthony Kiedis-Scar_Tissue-2004eng", "Другой Автор"))
     }
+
+    @Test fun laterShelfAndCollectionsWinIndependentlyOfPosition() {
+        val palma = book(0.5f, now - 1000, device = "palma").copy(shelf = "done", collections = listOf("Классика"), metaAt = now - 5000)
+        val phone = book(0.2f, now, device = "phone").copy(shelf = "", collections = listOf("Россия"), metaAt = now)
+        val m = SyncMerge.mergeBook(palma, phone)
+        assertEquals(0.5f, m.progress)
+        assertEquals(listOf("Россия"), m.collections)
+        assertEquals(now, m.metaAt)
+        val back = SyncCodec.decode(SyncCodec.encode(SyncState(mapOf("fp" to m)))).books.getValue("fp")
+        assertEquals(m.collections, back.collections)
+        assertEquals(m.metaAt, back.metaAt)
+    }
 }

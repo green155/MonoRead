@@ -12,8 +12,8 @@ android {
         applicationId = "com.inkreader"
         minSdk = 30          // Boox Palma: Android 11
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.9.4"
+        versionCode = 16
+        versionName = "0.10.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
@@ -72,6 +72,7 @@ dependencies {
     implementation("org.apache.commons:commons-compress:1.28.0") // CB7
     implementation("org.tukaani:xz:1.12")                    // LZMA for 7z
 
+    testImplementation("org.json:json:20250517")
     testImplementation("junit:junit:4.13.2")
     testImplementation("net.sf.kxml:kxml2:2.3.0")           // XmlPullParser on the JVM (Android ships its own)
     androidTestImplementation("androidx.test:runner:1.7.0")

@@ -35,7 +35,20 @@ data class Settings(
     val syncDrive: Boolean = false,
     /** The Google account the Drive sync is signed in with, for display. */
     val syncAccount: String? = null,
+    /** What a tap does in each cell of a 3×3 grid over the page, see [TapZones]. */
+    val tapZones: String = TapZones.DEFAULT,
+    /** Mirror the zones left-right (for the left hand). */
+    val leftHanded: Boolean = false,
+    /** Volume up turns forward instead of back. */
+    val invertVolume: Boolean = false,
+    /** Library rows with covers, or a plain list (draws faster on e-ink). */
+    val covers: Boolean = true,
+    /** Named text looks the user saved, per display profile. */
+    val presets: Map<DisplayProfile, List<Preset>> = emptyMap(),
 ) {
+    /** Every collection name in use, sorted. */
+    val collections: List<String> get() = library.flatMap { it.collections }.distinct().sortedBy { it.lowercase() }
+
     /** Last opened books, newest first. */
     val recent: List<RecentBook> get() = library.filter { it.opened > 0 }.sortedByDescending { it.opened }.take(RECENT_COUNT)
 
@@ -56,10 +69,19 @@ data class TextSettings(
     val lineSpacing: Float = 1.4f,
     val font: String = "book",
     val justify: Boolean = true,
+    /** 0..3: thin fonts drawn darker (and bolder from 2) — pale text on e-ink. */
+    val darkness: Int = 0,
+    /** First-line indent of paragraphs. */
+    val indent: Boolean = false,
+    /** Words broken at line ends (MuPDF's own hyphenation tables, by the book's language). */
+    val hyphens: Boolean = true,
+    /** PDF and other fixed pages: white margins cut off, the text drawn larger. */
+    val crop: Boolean = false,
 ) {
     companion object {
+        const val MAX_DARKNESS = 3
         fun default(p: DisplayProfile) = when (p) {
-            DisplayProfile.EINK -> TextSettings(fontSizePt = 8f, marginDp = 12, theme = PageTheme.DAY)
+            DisplayProfile.EINK -> TextSettings(fontSizePt = 8f, marginDp = 12, theme = PageTheme.DAY, darkness = 1)
             DisplayProfile.COLOR -> TextSettings(fontSizePt = 7f, marginDp = 16)
         }
     }
@@ -85,7 +107,60 @@ data class RecentBook(
     val posAt: Long = 0,
     val posDevice: String = "",
     val posDeviceName: String = "",
-)
+    /** Set by hand: [SHELF_WANT], [SHELF_DONE] or "" (status follows the progress). */
+    val shelf: String = "",
+    /** The user's collections this book is in. */
+    val collections: List<String> = emptyList(),
+    /** 0 = not rated, 1..5. */
+    val rating: Int = 0,
+    val review: String = "",
+    /** When [shelf], [collections], [rating] or [review] last changed (for sync: the later change wins). */
+    val metaAt: Long = 0,
+) {
+    val started get() = progress > 0f || page > 0
+    val status: Shelf get() = when {
+        shelf == SHELF_DONE || progress >= 0.995f -> Shelf.DONE
+        started -> Shelf.READING
+        shelf == SHELF_WANT -> Shelf.WANT
+        else -> Shelf.NONE
+    }
+
+    companion object {
+        const val SHELF_WANT = "want"
+        const val SHELF_DONE = "done"
+    }
+}
+
+/** A saved look: everything in [text] but the page theme and cropping, which stay as they are. */
+data class Preset(val name: String, val text: TextSettings) {
+    fun applyTo(t: TextSettings) = this.text.copy(theme = t.theme, crop = t.crop)
+
+    companion object {
+        fun encode(list: List<Preset>): String = org.json.JSONArray().apply {
+            list.forEach { p ->
+                put(org.json.JSONObject().put("name", p.name).put("size", p.text.fontSizePt.toDouble()).put("margin", p.text.marginDp)
+                    .put("spacing", p.text.lineSpacing.toDouble()).put("font", p.text.font).put("justify", p.text.justify)
+                    .put("darkness", p.text.darkness).put("indent", p.text.indent).put("hyphens", p.text.hyphens))
+            }
+        }.toString()
+
+        fun decode(s: String?, profile: DisplayProfile): List<Preset> = runCatching {
+            val a = org.json.JSONArray(s ?: return emptyList())
+            val d = TextSettings.default(profile)
+            (0 until a.length()).map { i ->
+                val o = a.getJSONObject(i)
+                Preset(o.getString("name"), d.copy(
+                    fontSizePt = o.optDouble("size", d.fontSizePt.toDouble()).toFloat(), marginDp = o.optInt("margin", d.marginDp),
+                    lineSpacing = o.optDouble("spacing", d.lineSpacing.toDouble()).toFloat(), font = o.optString("font", d.font),
+                    justify = o.optBoolean("justify", d.justify), darkness = o.optInt("darkness", d.darkness),
+                    indent = o.optBoolean("indent", d.indent), hyphens = o.optBoolean("hyphens", d.hyphens),
+                ))
+            }
+        }.getOrDefault(emptyList())
+    }
+}
+
+enum class Shelf(val label: String) { READING("Читаю"), WANT("Хочу прочитать"), DONE("Прочитано"), NONE("Не начата") }
 
 class SettingsRepository(private val context: Context) {
     private object K {
@@ -105,6 +180,15 @@ class SettingsRepository(private val context: Context) {
         fun lineSpacing(p: DisplayProfile) = floatPreferencesKey("line_spacing_${p.name}")
         fun font(p: DisplayProfile) = stringPreferencesKey("font_${p.name}")
         fun justify(p: DisplayProfile) = booleanPreferencesKey("justify_${p.name}")
+        fun darkness(p: DisplayProfile) = intPreferencesKey("darkness_${p.name}")
+        fun indent(p: DisplayProfile) = booleanPreferencesKey("indent_${p.name}")
+        fun hyphens(p: DisplayProfile) = booleanPreferencesKey("hyphens_${p.name}")
+        fun crop(p: DisplayProfile) = booleanPreferencesKey("crop_${p.name}")
+        val tapZones = stringPreferencesKey("tap_zones")
+        val leftHanded = booleanPreferencesKey("left_handed")
+        val invertVolume = booleanPreferencesKey("invert_volume")
+        val covers = booleanPreferencesKey("library_covers")
+        fun presets(p: DisplayProfile) = stringPreferencesKey("presets_${p.name}")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { p ->
@@ -118,6 +202,11 @@ class SettingsRepository(private val context: Context) {
             syncDrive = p[K.syncDrive] ?: false,
             syncAccount = p[K.syncAccount],
             translateTo = p[K.translateTo] ?: "ru",
+            tapZones = p[K.tapZones]?.takeIf { TapZones.valid(it) } ?: TapZones.DEFAULT,
+            leftHanded = p[K.leftHanded] ?: false,
+            invertVolume = p[K.invertVolume] ?: false,
+            covers = p[K.covers] ?: true,
+            presets = DisplayProfile.entries.associateWith { Preset.decode(p[K.presets(it)], it) },
             text = DisplayProfile.entries.associateWith { prof ->
                 val d = TextSettings.default(prof)
                 TextSettings(
@@ -127,6 +216,10 @@ class SettingsRepository(private val context: Context) {
                     p[K.lineSpacing(prof)] ?: d.lineSpacing,
                     p[K.font(prof)] ?: d.font,
                     p[K.justify(prof)] ?: d.justify,
+                    p[K.darkness(prof)] ?: d.darkness,
+                    p[K.indent(prof)] ?: d.indent,
+                    p[K.hyphens(prof)] ?: d.hyphens,
+                    p[K.crop(prof)] ?: d.crop,
                 )
             },
         )
@@ -148,6 +241,67 @@ class SettingsRepository(private val context: Context) {
         it[K.lineSpacing(profile)] = ((t.lineSpacing * 10).roundToInt() / 10f).coerceIn(1.0f, 2.5f)
         it[K.font(profile)] = t.font
         it[K.justify(profile)] = t.justify
+        it[K.darkness(profile)] = t.darkness.coerceIn(0, TextSettings.MAX_DARKNESS)
+        it[K.indent(profile)] = t.indent
+        it[K.hyphens(profile)] = t.hyphens
+        it[K.crop(profile)] = t.crop
+    }
+
+    suspend fun setTapZones(zones: String) = context.dataStore.edit { if (TapZones.valid(zones)) it[K.tapZones] = zones }
+    suspend fun setLeftHanded(on: Boolean) = context.dataStore.edit { it[K.leftHanded] = on }
+    suspend fun setInvertVolume(on: Boolean) = context.dataStore.edit { it[K.invertVolume] = on }
+    suspend fun setCovers(on: Boolean) = context.dataStore.edit { it[K.covers] = on }
+
+    /** Saves [text] under [name] (replacing a preset of that name). */
+    suspend fun savePreset(profile: DisplayProfile, name: String, text: TextSettings) = context.dataStore.edit {
+        val list = Preset.decode(it[K.presets(profile)], profile).filter { p -> p.name != name.trim() }
+        it[K.presets(profile)] = Preset.encode(list + Preset(name.trim(), text))
+    }
+
+    suspend fun deletePreset(profile: DisplayProfile, name: String) = context.dataStore.edit {
+        it[K.presets(profile)] = Preset.encode(Preset.decode(it[K.presets(profile)], profile).filter { p -> p.name != name })
+    }
+
+    /** Shelf and collections of a book, set by hand. */
+    suspend fun setMeta(uri: String, shelf: String, collections: List<String>) = context.dataStore.edit { p ->
+        val now = System.currentTimeMillis()
+        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).map {
+            if (it.uri != uri) it else it.copy(shelf = shelf, collections = collections.map(String::trim).filter(String::isNotEmpty).distinct(), metaAt = now)
+        })
+    }
+
+    /** Rating (0..5) and review; a rated book counts as read. */
+    suspend fun setReview(uri: String, rating: Int, review: String) = context.dataStore.edit { p ->
+        val now = System.currentTimeMillis()
+        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).map {
+            if (it.uri != uri) it
+            else it.copy(rating = rating.coerceIn(0, 5), review = review.trim(), metaAt = now,
+                shelf = if (rating > 0 && it.status != Shelf.DONE) RecentBook.SHELF_DONE else it.shelf)
+        })
+    }
+
+    /** Renames or (with [to] = null) removes a collection in every book. */
+    suspend fun renameCollection(from: String, to: String?) = context.dataStore.edit { p ->
+        val now = System.currentTimeMillis()
+        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).map { b ->
+            if (from !in b.collections) b
+            else b.copy(collections = b.collections.mapNotNull { if (it == from) to?.trim()?.takeIf(String::isNotEmpty) else it }.distinct(), metaAt = now)
+        })
+    }
+
+    /** [meta]: by book uri, a newer shelf and collections from another device. */
+    suspend fun applySyncedMeta(meta: Map<String, RecentBook>) = context.dataStore.edit { p ->
+        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).map { b ->
+            val r = meta[b.uri]
+            if (r == null || r.metaAt <= b.metaAt) b
+            else b.copy(shelf = r.shelf, collections = r.collections, rating = r.rating, review = r.review, metaAt = r.metaAt)
+        })
+    }
+
+    /** Puts a removed book back as it was (undo). */
+    suspend fun restoreBook(book: RecentBook) = context.dataStore.edit { p ->
+        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).filter { it.uri != book.uri } + book)
+        p[K.ignored]?.let { ig -> p[K.ignored] = ig - book.uri }
     }
 
     /** Stores the reading position and marks the book as just opened. */
@@ -250,6 +404,11 @@ class SettingsRepository(private val context: Context) {
                 put("opened", b.opened); put("added", b.added); put("scanned", b.scanned)
                 b.fp?.let { put("fp", it) }
                 put("posAt", b.posAt); put("posDevice", b.posDevice); put("posDeviceName", b.posDeviceName)
+                if (b.shelf.isNotEmpty()) put("shelf", b.shelf)
+                if (b.collections.isNotEmpty()) put("collections", org.json.JSONArray(b.collections))
+                if (b.rating > 0) put("rating", b.rating)
+                if (b.review.isNotEmpty()) put("review", b.review)
+                if (b.metaAt > 0) put("metaAt", b.metaAt)
             })
         }
     }.toString()
@@ -274,6 +433,11 @@ class SettingsRepository(private val context: Context) {
                     posAt = o.optLong("posAt"),
                     posDevice = o.optString("posDevice"),
                     posDeviceName = o.optString("posDeviceName"),
+                    shelf = o.optString("shelf"),
+                    collections = o.optJSONArray("collections")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty(),
+                    rating = o.optInt("rating"),
+                    review = o.optString("review"),
+                    metaAt = o.optLong("metaAt"),
                 )
             }
         }.getOrDefault(emptyList())

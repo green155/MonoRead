@@ -32,7 +32,11 @@ data class Highlight(
     val note: String = "",
     val created: Long = System.currentTimeMillis(),
     val updated: Long = created,
-)
+    /** 0..3: a colour on colour screens, a kind of line on e-ink (see the reader). */
+    val style: Int = 0,
+) {
+    companion object { const val STYLES = 4 }
+}
 
 /** [deleted]: ids of removed bookmarks/highlights and when, so a sync doesn't bring them back. */
 data class Annotations(
@@ -48,6 +52,9 @@ data class Annotations(
 
     fun setNote(id: String, note: String) =
         copy(highlights = highlights.map { if (it.id == id) it.copy(note = note, updated = System.currentTimeMillis()) else it })
+
+    fun setStyle(id: String, style: Int) =
+        copy(highlights = highlights.map { if (it.id == id) it.copy(style = style, updated = System.currentTimeMillis()) else it })
 
     val isEmpty get() = bookmarks.isEmpty() && highlights.isEmpty() && deleted.isEmpty()
 }
@@ -84,7 +91,8 @@ class AnnotationStore(context: Context, uri: String) {
             put("highlights", JSONArray().apply {
                 a.highlights.forEach { h ->
                     put(JSONObject().put("id", h.id).put("text", h.text).put("page", h.page)
-                        .put("progress", h.progress.toDouble()).put("note", h.note).put("created", h.created).put("updated", h.updated))
+                        .put("progress", h.progress.toDouble()).put("note", h.note).put("created", h.created).put("updated", h.updated)
+                        .apply { if (h.style != 0) put("style", h.style) })
                 }
             })
             put("deleted", JSONObject().apply { a.deleted.forEach { (id, t) -> put(id, t) } })
@@ -105,7 +113,8 @@ class AnnotationStore(context: Context, uri: String) {
                     val h = a.getJSONObject(i)
                     val created = h.optLong("created")
                     Highlight(h.getString("id"), h.getString("text"), h.optInt("page"),
-                        h.optDouble("progress", 0.0).toFloat(), h.optString("note"), created, h.optLong("updated", created))
+                        h.optDouble("progress", 0.0).toFloat(), h.optString("note"), created, h.optLong("updated", created),
+                        h.optInt("style").coerceIn(0, Highlight.STYLES - 1))
                 }
             }
             val del = o.optJSONObject("deleted")?.let { d -> d.keys().asSequence().associateWith { d.optLong(it) } }.orEmpty()

@@ -33,7 +33,12 @@ object DocumentOpener {
         val base = name.substringBeforeLast('.')
 
         return when (format) {
-            BookFormat.PDF, BookFormat.XPS, BookFormat.EPUB, BookFormat.FB2, BookFormat.CBZ,
+            // The book's language copied onto its text, so MuPDF can hyphenate (see BookLanguage).
+            BookFormat.FB2 -> MuPdfDocument.open(BookLanguage.fb2(readAll(context, uri)), magicFor(format, name), format)
+            BookFormat.EPUB -> withLanguage(context, uri, name)?.let { MuPdfDocument.open(it.absolutePath, format) }
+                ?: openMuPdf(context, uri, magicFor(format, name), format)
+
+            BookFormat.PDF, BookFormat.XPS, BookFormat.CBZ,
             BookFormat.TXT, BookFormat.HTML, BookFormat.MARKDOWN, BookFormat.SVG,
             BookFormat.DOCX, BookFormat.XLSX, BookFormat.PPTX -> openMuPdf(context, uri, magicFor(format, name), format)
 
@@ -54,7 +59,7 @@ object DocumentOpener {
                         ?: error("В архиве нет файла .fb2")
                     z.getInputStream(e).use { it.readBytes() }
                 }
-                MuPdfDocument.open(bytes, "book.fb2", format)
+                MuPdfDocument.open(BookLanguage.fb2(bytes), "book.fb2", format)
             }
 
             BookFormat.ODT -> {
@@ -77,6 +82,24 @@ object DocumentOpener {
             BookFormat.DJVU -> DjvuDocument.open(cacheCopy(context, uri, name).absolutePath, base)
         }
     }
+
+    /**
+     * An EPUB whose chapters don't say their language: a copy that does, kept in the cache
+     * next to the book copies. Null when the book needs none (or it could not be made).
+     */
+    private fun withLanguage(context: Context, uri: Uri, name: String): File? = runCatching {
+        val src = cacheCopy(context, uri, name)
+        // Named by the copy's size: a changed book makes a new one.
+        val tag = "${src.nameWithoutExtension}.${src.length()}"
+        val out = File(src.parentFile, "$tag.lang.epub")
+        val none = File(src.parentFile, "$tag.nolang")
+        when {
+            out.exists() -> out
+            none.exists() -> null
+            BookLanguage.epub(src, out) -> out
+            else -> { none.writeText(""); null }
+        }?.also { it.setLastModified(System.currentTimeMillis()) }
+    }.getOrNull()
 
     private fun magicFor(format: BookFormat, name: String): String =
         if (BookFormat.fromName(name) == format) name else "book.${format.extensions.first()}"

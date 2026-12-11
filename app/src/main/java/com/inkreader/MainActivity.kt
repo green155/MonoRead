@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by repo.settings.collectAsState(initial = null)
             val s = settings ?: return@setContent   // wait for first DataStore read
+            PageKeys.invertVolume = s.invertVolume
             val profile = DisplayDetector.resolve(s.displayMode)
             val eink = remember(profile) { EinkController.create(profile) }
             var openBook by rememberSaveable { mutableStateOf<String?>(null) }
@@ -89,11 +90,15 @@ class MainActivity : ComponentActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (!PageKeys.readerActive) return super.dispatchKeyEvent(event)
         val cmd = when (event.keyCode) {
-            KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_PAGE_DOWN,
-            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_DOWN,
-            KeyEvent.KEYCODE_SPACE -> PageCommand.NEXT
-            KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_PAGE_UP,
-            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_UP -> PageCommand.PREV
+            KeyEvent.KEYCODE_VOLUME_DOWN -> if (PageKeys.invertVolume) PageCommand.PREV else PageCommand.NEXT
+            KeyEvent.KEYCODE_VOLUME_UP -> if (PageKeys.invertVolume) PageCommand.NEXT else PageCommand.PREV
+            // Page buttons, keyboards, and Bluetooth remotes and pedals (they send these keys).
+            KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_NEXT,
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_NAVIGATE_NEXT -> PageCommand.NEXT
+            KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_REWIND,
+            KeyEvent.KEYCODE_NAVIGATE_PREVIOUS -> PageCommand.PREV
             else -> return super.dispatchKeyEvent(event)
         }
         // Consume both down and up so the system volume panel never appears.

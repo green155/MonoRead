@@ -10,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +51,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,6 +86,7 @@ import com.inkreader.settings.SettingsRepository
 import com.inkreader.translate.Translator
 import com.inkreader.ui.theme.LocalDisplayProfile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.activity.result.IntentSenderRequest
@@ -102,6 +107,8 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
     val scan by scanner.progress.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
     var toRemove by remember { mutableStateOf<Pair<RecentBook, Boolean>?>(null) }   // book, from the recent tab
+    var removed by remember { mutableStateOf<Removal?>(null) }
+    var reviewFor by remember { mutableStateOf<RecentBook?>(null) }
     // Recent first once something was read; an empty app opens on the library.
     var tab by rememberSaveable { mutableStateOf(if (settings.recent.isEmpty()) 1 else 0) }
 
@@ -137,7 +144,7 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
                 IconButton(onClick = { showSettings = true }) { Icon(Icons.Filled.Settings, contentDescription = "Настройки") }
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Недавние", "Библиотека · ${settings.library.size}").forEachIndexed { i, label ->
+                listOf("Недавние", "Книги · ${settings.library.size}", "Заметки").forEachIndexed { i, label ->
                     FilterChip(
                         selected = tab == i, onClick = { tab = i },
                         label = { Text(label, maxLines = 1, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
@@ -153,8 +160,9 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
                 )
             }
             if (tab == 0) RecentTab(settings, onOpen, onOpenFile = { openOne.launch(ANY_FILE) }, onLongClick = { toRemove = it to true })
+            else if (tab == 2) NotesTab(settings, onOpen)
             else LibraryTab(
-                settings,
+                settings, repo,
                 onOpen = onOpen,
                 onAddFiles = { addMany.launch(ANY_FILE) },
                 onAddFolder = { addFolder.launch(null) },
@@ -166,22 +174,76 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
 
     if (showSettings) SettingsDialog(settings, repo) { showSettings = false }
     toRemove?.let { (book, fromRecent) ->
-        RemoveDialog(book, fromRecent, onDismiss = { toRemove = null }, onForgetRecent = {
+        BookActionsDialog(
+            book, fromRecent, settings.collections,
+            onDismiss = { toRemove = null },
+            onForgetRecent = { toRemove = null; scope.launch { repo.forgetRecent(book.uri) } },
+            onMeta = { shelf, cols -> scope.launch { repo.setMeta(book.uri, shelf, cols) } },
+            onReview = { reviewFor = book; toRemove = null },
+        ) { withNotes, withFile ->
             toRemove = null
-            scope.launch { repo.forgetRecent(book.uri) }
-        }) { withNotes ->
-            toRemove = null
-            val uri = book.uri
-            scope.launch {
-                repo.removeBook(uri)
-                withContext(Dispatchers.IO) {
-                    Covers.delete(context, uri)
-                    if (withNotes) AnnotationStore(context, uri).delete()
-                    // Keep the read permission while notes are kept (the book can come back), and for folder books.
-                    if (withNotes && !DocumentsContract.isTreeUri(Uri.parse(uri))) runCatching {
-                        context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                }
+            scope.launch { repo.removeBook(book.uri) }
+            removed = Removal(book, withNotes, withFile)
+        }
+    }
+    reviewFor?.let { b ->
+        com.inkreader.ui.reader.ReviewDialog(b.title, b.rating, b.review, onDismiss = { reviewFor = null }) { stars, words ->
+            reviewFor = null
+            scope.launch { repo.setReview(b.uri, stars, words) }
+        }
+    }
+    // Leaving the library (opening a book) ends the undo time at once.
+    val removedNow by rememberUpdatedState(removed)
+    DisposableEffect(Unit) { onDispose { removedNow?.let { finishRemoval(context, it) } } }
+    // The removal is done for good only once the "Вернуть" bar has gone.
+    removed?.let { rm ->
+        LaunchedEffect(rm) {
+            delay(UNDO_MS)
+            removed = null
+            finishRemoval(context, rm)
+        }
+        UndoBar(rm.book.title, onUndo = {
+            removed = null
+            scope.launch { repo.restoreBook(rm.book) }
+        })
+    }
+}
+
+private const val UNDO_MS = 6000L
+
+private data class Removal(val book: RecentBook, val withNotes: Boolean, val withFile: Boolean)
+
+/** After the undo time: the cover, the notes (if asked), the read permission, the file (if asked). */
+private fun finishRemoval(context: android.content.Context, rm: Removal) {
+    val uri = rm.book.uri
+    kotlin.concurrent.thread {
+        Covers.delete(context, uri)
+        if (rm.withNotes || rm.withFile) AnnotationStore(context, uri).delete()
+        val u = Uri.parse(uri)
+        if (rm.withFile) {
+            val ok = runCatching { DocumentsContract.deleteDocument(context.contentResolver, u) }.getOrDefault(false)
+            if (!ok) android.os.Handler(android.os.Looper.getMainLooper()).post {
+                android.widget.Toast.makeText(context, "Файл удалить не удалось: приложение-источник не разрешает", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+        // Keep the read permission while notes are kept (the book can come back), and for folder books.
+        if ((rm.withNotes || rm.withFile) && !DocumentsContract.isTreeUri(u)) runCatching {
+            context.contentResolver.releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+}
+
+/** "Удалено · Вернуть" at the bottom, without animation. */
+@Composable
+private fun UndoBar(title: String, onUndo: () -> Unit) {
+    Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.BottomCenter) {
+        Surface(
+            Modifier.fillMaxWidth().padding(12.dp).border(1.dp, MaterialTheme.colorScheme.outline),
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Удалено: $title", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton(onClick = onUndo) { Text("Вернуть") }
             }
         }
     }
@@ -198,7 +260,7 @@ private fun RecentTab(settings: Settings, onOpen: (String) -> Unit, onOpenFile: 
         )
         return
     }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+    PagedList(8.dp, Modifier.padding(top = 8.dp)) {
         items(recent, key = { it.uri }) { book -> BookRow(book, 84.dp, onLongClick = { onLongClick(book) }) { onOpen(book.uri) } }
     }
 }
@@ -206,12 +268,14 @@ private fun RecentTab(settings: Settings, onOpen: (String) -> Unit, onOpenFile: 
 @Composable
 private fun LibraryTab(
     settings: Settings,
+    repo: SettingsRepository,
     onOpen: (String) -> Unit,
     onAddFiles: () -> Unit,
     onAddFolder: () -> Unit,
     onRefresh: () -> Unit,
     onLongClick: (RecentBook) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf(Sort.TITLE) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -240,9 +304,31 @@ private fun LibraryTab(
             FilterChip(selected = sort == s, onClick = { sort = s }, label = { Text(s.label, maxLines = 1) })
         }
     }
-    val books = remember(settings.library, query, sort) {
+    var shelf by rememberSaveable { mutableStateOf<String?>(null) }    // Shelf name or "c:collection"
+    val counts = remember(settings.library) { uniqueBooks(settings.library).groupingBy { it.status }.eachCount() }
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(selected = shelf == null, onClick = { shelf = null }, label = { Text("Все", maxLines = 1) })
+        listOf(com.inkreader.settings.Shelf.READING, com.inkreader.settings.Shelf.WANT, com.inkreader.settings.Shelf.DONE).forEach { sh ->
+            FilterChip(selected = shelf == sh.name, onClick = { shelf = if (shelf == sh.name) null else sh.name },
+                label = { Text("${sh.label} · ${counts[sh] ?: 0}", maxLines = 1) })
+        }
+        settings.collections.forEach { c ->
+            FilterChip(selected = shelf == "c:$c", onClick = { shelf = if (shelf == "c:$c") null else "c:$c" },
+                label = { Text(c, maxLines = 1) })
+        }
+        FilterChip(selected = !settings.covers, onClick = { scope.launch { repo.setCovers(!settings.covers) } },
+            label = { Text("Списком", maxLines = 1) })
+    }
+    val books = remember(settings.library, query, sort, shelf) {
         val q = query.trim().lowercase()
-        settings.library
+        uniqueBooks(settings.library)
+            .filter { b ->
+                when {
+                    shelf == null -> true
+                    shelf!!.startsWith("c:") -> shelf!!.removePrefix("c:") in b.collections
+                    else -> b.status.name == shelf
+                }
+            }
             .filter { q.isEmpty() || it.title.lowercase().contains(q) || it.author.orEmpty().lowercase().contains(q) }
             .let { list ->
                 when (sort) {
@@ -253,8 +339,11 @@ private fun LibraryTab(
             }
     }
     if (books.isEmpty()) Text("Ничего не найдено", Modifier.padding(top = 12.dp))
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-        items(books, key = { it.uri }) { book -> BookRow(book, 60.dp, onLongClick = { onLongClick(book) }) { onOpen(book.uri) } }
+    PagedList(6.dp, Modifier.padding(top = 4.dp)) {
+        items(books, key = { it.uri }) { book ->
+            if (settings.covers) BookRow(book, 60.dp, onLongClick = { onLongClick(book) }) { onOpen(book.uri) }
+            else BookLine(book, onLongClick = { onLongClick(book) }) { onOpen(book.uri) }
+        }
     }
 }
 
@@ -265,41 +354,116 @@ private fun lastName(author: String?): String {
     return a.substringAfterLast(' ')
 }
 
+/**
+ * The same book in two folders (same content fingerprint) is shown once: the copy read
+ * furthest, else the one opened last.
+ */
+private fun uniqueBooks(list: List<RecentBook>): List<RecentBook> {
+    val (withFp, without) = list.partition { it.fp != null }
+    return without + withFp.groupBy { it.fp }.values.map { copies ->
+        copies.maxWith(compareBy<RecentBook>({ it.progress }, { it.opened }))
+    }
+}
+
+/** Long press on a book: shelf, collections, remove. */
 @Composable
-private fun RemoveDialog(
+private fun BookActionsDialog(
     book: RecentBook,
     fromRecent: Boolean,
+    allCollections: List<String>,
     onDismiss: () -> Unit,
     onForgetRecent: () -> Unit,
-    onRemove: (withNotes: Boolean) -> Unit,
+    onMeta: (shelf: String, collections: List<String>) -> Unit,
+    onReview: () -> Unit,
+    onRemove: (withNotes: Boolean, withFile: Boolean) -> Unit,
 ) {
+    var shelf by remember(book.uri) { mutableStateOf(book.shelf) }
+    var cols by remember(book.uri) { mutableStateOf(book.collections) }
+    var newCol by remember { mutableStateOf("") }
     var withNotes by remember(book.uri) { mutableStateOf(false) }
+    var withFile by remember(book.uri) { mutableStateOf(false) }
+    var confirmRemove by remember(book.uri) { mutableStateOf(false) }
+    fun save(sh: String = shelf, c: List<String> = cols) { shelf = sh; cols = c; onMeta(sh, c) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = {
-            Column {
-                if (fromRecent) {
-                    TextButton(onClick = onForgetRecent) { Text("Убрать из недавних") }
-                    Text("Книга останется в библиотеке.", style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(start = 12.dp, bottom = 12.dp))
-                    HorizontalDivider()
-                }
-                TextButton(onClick = { onRemove(withNotes) }) { Text("Удалить из библиотеки") }
-                Text("Сам файл останется на месте.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 12.dp))
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 8.dp).toggleable(withNotes) { withNotes = it },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = withNotes, onCheckedChange = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("И закладки с заметками")
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (!confirmRemove) {
+                    Text("Статус: ${book.copy(shelf = shelf).status.label}", style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = shelf == RecentBook.SHELF_WANT,
+                            onClick = { save(sh = if (shelf == RecentBook.SHELF_WANT) "" else RecentBook.SHELF_WANT) },
+                            label = { Text("Хочу прочитать") })
+                        FilterChip(selected = shelf == RecentBook.SHELF_DONE,
+                            onClick = { save(sh = if (shelf == RecentBook.SHELF_DONE) "" else RecentBook.SHELF_DONE) },
+                            label = { Text("Прочитано") })
+                    }
+                    Text("Коллекции", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (allCollections + cols).distinct().forEach { c ->
+                            FilterChip(selected = c in cols, onClick = { save(c = if (c in cols) cols - c else cols + c) }, label = { Text(c) })
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(newCol, { newCol = it }, singleLine = true, placeholder = { Text("Новая коллекция") },
+                            modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            val c = newCol.trim()
+                            if (c.isNotEmpty()) { save(c = (cols + c).distinct()); newCol = "" }
+                        }) { Text("Добавить") }
+                    }
+                    TextButton(onClick = onReview) {
+                        Text(if (book.rating > 0) "Оценка: " + "★".repeat(book.rating) + " · изменить" else "Оценить и написать отзыв")
+                    }
+                    if (book.review.isNotBlank()) Text(book.review, style = MaterialTheme.typography.bodySmall,
+                        maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp))
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    if (fromRecent) {
+                        TextButton(onClick = onForgetRecent) { Text("Убрать из недавних") }
+                    }
+                    TextButton(onClick = { confirmRemove = true }) { Text("Удалить из библиотеки…") }
+                } else {
+                    Text("Книга уйдёт из библиотеки. Пока внизу видна кнопка «Вернуть», это можно отменить.")
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 8.dp).toggleable(withNotes) { withNotes = it },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = withNotes || withFile, onCheckedChange = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("И закладки с заметками")
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(withFile) { withFile = it },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = withFile, onCheckedChange = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("И сам файл с устройства")
+                    }
+                    TextButton(onClick = { onRemove(withNotes || withFile, withFile) }) { Text("Удалить") }
                 }
             }
         },
         confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(if (confirmRemove) "Отмена" else "Готово") } },
     )
+}
+
+/** A library row without a cover: faster to draw on e-ink, more books on a screen. */
+@Composable
+private fun BookLine(book: RecentBook, onLongClick: () -> Unit, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().combinedClickable(onLongClick = onLongClick, onClick = onClick).padding(vertical = 6.dp)) {
+        Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        val pct = (book.progress * 100).toInt()
+        val status = when (book.status) {
+            com.inkreader.settings.Shelf.READING -> "$pct%"
+            else -> book.status.label
+        }
+        Text(listOfNotNull(book.author, status).joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        HorizontalDivider(Modifier.padding(top = 6.dp))
+    }
 }
 
 @Composable
@@ -335,11 +499,11 @@ private fun BookRow(book: RecentBook, coverHeight: Dp, onLongClick: () -> Unit, 
                     Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 val pct = (book.progress * 100).toInt()
-                val status = when {
-                    book.progress >= 0.995f -> "Прочитана"
-                    book.progress > 0f || book.page > 0 -> "Прочитано $pct%"
-                    else -> "Не начата"
-                }
+                val status = when (book.status) {
+                    com.inkreader.settings.Shelf.READING -> "Прочитано $pct%"
+                    com.inkreader.settings.Shelf.DONE -> "Прочитана"
+                    else -> book.status.label
+                } + book.collections.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = " · ").orEmpty()
                 Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 2.dp))
                 if (book.progress > 0f && book.progress < 0.995f) {
                     LinearProgressIndicator(
@@ -407,6 +571,9 @@ private fun SettingsDialog(settings: Settings, repo: SettingsRepository, onDismi
                     )
                     OutlinedButton(onClick = { scope.launch { repo.setFullRefreshEvery(settings.fullRefreshEvery + 1) } }) { Text("+") }
                 }
+                Text("Очистить экран сейчас: долгое нажатие на нижнюю строку страницы.", style = MaterialTheme.typography.bodySmall)
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                TapZonesSection(settings, repo)
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 SyncSection(settings, repo)
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
@@ -566,5 +733,171 @@ private fun describeSignIn(e: Throwable): String {
         CommonStatusCodes.CANCELED, 12501 -> "Вход не завершён (код $code). Если вы его не отменяли: $SETUP_HINT"
         null -> "Не удалось войти: ${e.message ?: e.javaClass.simpleName}"
         else -> "Не удалось войти (код $code): ${e.message}"
+    }
+}
+
+/** 3×3 grid over the page: each cell switches Назад → Вперёд → Меню on tap. */
+@Composable
+private fun TapZonesSection(settings: Settings, repo: SettingsRepository) {
+    val scope = rememberCoroutineScope()
+    Text("Касания страницы", style = MaterialTheme.typography.titleSmall)
+    Text("Нажми на клетку, чтобы сменить действие.", style = MaterialTheme.typography.bodySmall)
+    Column(
+        Modifier.padding(vertical = 6.dp).border(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        for (row in 0..2) Row {
+            for (col in 0..2) {
+                val action = com.inkreader.settings.TapZones.action(settings.tapZones, col, row, settings.leftHanded)
+                val index = row * 3 + (if (settings.leftHanded) 2 - col else col)
+                Box(
+                    Modifier.weight(1f).size(height = 44.dp, width = 0.dp)
+                        .border(0.5.dp, MaterialTheme.colorScheme.outline)
+                        .combinedClickable(onClick = {
+                            scope.launch { repo.setTapZones(com.inkreader.settings.TapZones.cycle(settings.tapZones, index)) }
+                        }),
+                    contentAlignment = Alignment.Center,
+                ) { Text(action.label, style = MaterialTheme.typography.bodySmall, maxLines = 1) }
+            }
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = { scope.launch { repo.setTapZones(com.inkreader.settings.TapZones.DEFAULT) } }) { Text("Сбросить") }
+    }
+    Row(Modifier.fillMaxWidth().toggleable(settings.leftHanded) { on -> scope.launch { repo.setLeftHanded(on) } },
+        verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = settings.leftHanded, onCheckedChange = null)
+        Spacer(Modifier.width(8.dp))
+        Text("Для левой руки (зеркально)")
+    }
+    Row(Modifier.fillMaxWidth().toggleable(settings.invertVolume) { on -> scope.launch { repo.setInvertVolume(on) } },
+        verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = settings.invertVolume, onCheckedChange = null)
+        Spacer(Modifier.width(8.dp))
+        Text("Громкость вверх — вперёд")
+    }
+}
+
+/** Highlights and notes of all books in one list: search, one book only, open at the place, export. */
+@Composable
+private fun NotesTab(settings: Settings, onOpen: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val syncVersion by (context.applicationContext as InkReaderApp).sync.version.collectAsState()
+    val all by produceState<List<com.inkreader.notes.Quote>?>(null, settings.library, syncVersion) {
+        value = withContext(Dispatchers.IO) { com.inkreader.notes.AllNotes.load(context, settings.library) }
+    }
+    var query by rememberSaveable { mutableStateOf("") }
+    var bookUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickBook by remember { mutableStateOf(false) }
+    val list = all ?: run { Text("Загрузка…", Modifier.padding(top = 12.dp)); return }
+    if (list.isEmpty()) {
+        Text(
+            "Здесь соберутся выделения и заметки из всех книг. В книге выдели текст долгим нажатием и выбери «Выделить» или «Заметка».",
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        return
+    }
+    val shown = remember(list, query, bookUri) { com.inkreader.notes.AllNotes.filter(list, query, bookUri) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri: Uri? ->
+        uri ?: return@rememberLauncherForActivityResult
+        val md = com.inkreader.notes.AllNotes.markdown(shown)
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(md.toByteArray()) } }.isSuccess
+            }
+            android.widget.Toast.makeText(context, if (ok) "Сохранено" else "Не удалось сохранить", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    OutlinedTextField(
+        query, { query = it }, singleLine = true,
+        placeholder = { Text("Текст, заметка или книга") },
+        leadingIcon = { Icon(Icons.Filled.Search, null) },
+        trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Очистить") } },
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedButton(onClick = { pickBook = true }, modifier = Modifier.weight(1f)) {
+            Text(bookUri?.let { u -> list.firstOrNull { it.book.uri == u }?.book?.title } ?: "Все книги",
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        OutlinedButton(onClick = { save.launch(com.inkreader.notes.AllNotes.fileName(shown)) }, enabled = shown.isNotEmpty()) {
+            Text("В файл", maxLines = 1)
+        }
+        OutlinedButton(onClick = {
+            com.inkreader.ui.reader.TextActions.share(context, com.inkreader.notes.AllNotes.markdown(shown))
+        }, enabled = shown.isNotEmpty()) { Text("Отправить", maxLines = 1) }
+    }
+    Text("${shown.size} из ${list.size}", style = MaterialTheme.typography.bodySmall)
+    PagedList(6.dp, Modifier.padding(top = 4.dp)) {
+        items(shown, key = { it.book.uri + it.h.id }) { x ->
+            Card(
+                modifier = Modifier.fillMaxWidth().clip(CardDefaults.shape).combinedClickable(onClick = {
+                    com.inkreader.notes.PendingJump.target = x.book.uri to x.h
+                    onOpen(x.book.uri)
+                }),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                elevation = CardDefaults.cardElevation(0.dp),
+            ) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text("«${x.h.text.trim()}»", style = MaterialTheme.typography.bodyMedium, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                    if (x.h.note.isNotBlank()) Text(
+                        x.h.note.trim(), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                        modifier = Modifier.padding(top = 4.dp), maxLines = 6, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text("${x.book.title} · ${(x.h.progress * 100).toInt()}%", style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
+    }
+    if (pickBook) {
+        val books = remember(list) { list.groupBy { it.book.uri }.map { (_, g) -> g.first().book to g.size }.sortedBy { it.first.title.lowercase() } }
+        AlertDialog(
+            onDismissRequest = { pickBook = false },
+            title = { Text("Книга") },
+            text = {
+                LazyColumn {
+                    item {
+                        TextButton(onClick = { bookUri = null; pickBook = false }) { Text("Все книги · ${list.size}") }
+                    }
+                    items(books, key = { it.first.uri }) { (b, n) ->
+                        TextButton(onClick = { bookUri = b.uri; pickBook = false }) {
+                            Text("${b.title} · $n", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { pickBook = false }) { Text("Отмена") } },
+        )
+    }
+}
+
+/**
+ * A list that, on e-ink, also turns by whole screens: two buttons in the corner (and no
+ * long smear of partial updates from dragging). On colour screens it is a plain list.
+ */
+@Composable
+private fun PagedList(spacing: Dp, modifier: Modifier, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+    val state = androidx.compose.foundation.lazy.rememberLazyListState()
+    val eink = LocalDisplayProfile.current == DisplayProfile.EINK
+    val scope = rememberCoroutineScope()
+    Box(modifier.fillMaxSize()) {
+        LazyColumn(
+            state = state, verticalArrangement = Arrangement.spacedBy(spacing),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = if (eink) 64.dp else 0.dp),
+            content = content,
+        )
+        if (eink && (state.canScrollForward || state.canScrollBackward)) Row(
+            Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                .background(MaterialTheme.colorScheme.surface).border(1.dp, MaterialTheme.colorScheme.outline),
+        ) {
+            fun turn(dir: Int) = scope.launch {
+                val h = state.layoutInfo.viewportSize.height
+                state.scrollBy(dir * (h * 0.9f))
+            }
+            TextButton(onClick = { turn(-1) }, enabled = state.canScrollBackward) { Text("▲ Выше") }
+            TextButton(onClick = { turn(1) }, enabled = state.canScrollForward) { Text("Ниже ▼") }
+        }
     }
 }

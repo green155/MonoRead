@@ -4,6 +4,18 @@
     <!-- Translation of selected text (Google Translate web endpoint). -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Apps that act on selected text (dictionaries, translators): the "Словарь" action. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
+        <!-- Text-to-speech engines: reading aloud. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".InkReaderApp"
         android:allowBackup="true"

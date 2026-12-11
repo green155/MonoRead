@@ -37,6 +37,11 @@ interface Document : Closeable {
     /** Renders page [index] scaled to fit [width] x [height] pixels. Call off the main thread. */
     fun render(index: Int, width: Int, height: Int): Bitmap
 
+    /** Fixed-layout pages drawn without their white margins (PDF, XPS); others ignore it. */
+    var cropMargins: Boolean
+        get() = false
+        set(_) {}
+
     fun toc(): List<TocItem> = emptyList()
 
     /** Whether the page has a text layer (search, selection). */

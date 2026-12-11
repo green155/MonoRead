@@ -43,12 +43,67 @@ class MuPdfDocument private constructor(
         count = doc.countPages()
     }
 
+    @Volatile private var crop = false
+    override var cropMargins: Boolean
+        get() = crop
+        set(v) { crop = v && !isReflowable }
+
+    /** Content box of each page (page coordinates), or null where there is nothing to crop. */
+    private val boxes = HashMap<Int, Rect?>()
+
+    /** Where ink is on the page: drawn small, the non-white pixels' bounds, with a little air. */
+    private fun contentBox(index: Int, page: Page): Rect? = boxes.getOrPut(index) {
+        runCatching {
+            val bounds = page.bounds
+            val m = AndroidDrawDevice.fitPage(page, 400, 560)
+            val bmp = AndroidDrawDevice.drawPage(page, m)
+            val w = bmp.width; val h = bmp.height
+            val px = IntArray(w * h).also { bmp.getPixels(it, 0, w, 0, 0, w, h) }
+            bmp.recycle()
+            var x0 = w; var y0 = h; var x1 = -1; var y1 = -1
+            for (y in 0 until h) for (x in 0 until w) {
+                val c = px[y * w + x]
+                val lum = (((c shr 16) and 0xFF) * 3 + ((c shr 8) and 0xFF) * 6 + (c and 0xFF)) / 10
+                if (lum < 200) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y }
+            }
+            if (x1 < 0) return@runCatching null
+            val tb = Rect(bounds).transform(m)
+            val pad = 6f
+            val r = Rect(tb.x0 + x0 - pad, tb.y0 + y0 - pad, tb.x0 + x1 + 1 + pad, tb.y0 + y1 + 1 + pad).transform(Matrix.Inverted(m))
+            val box = Rect(maxOf(r.x0, bounds.x0), maxOf(r.y0, bounds.y0), minOf(r.x1, bounds.x1), minOf(r.y1, bounds.y1))
+            val area = (box.x1 - box.x0) * (box.y1 - box.y0)
+            val full = (bounds.x1 - bounds.x0) * (bounds.y1 - bounds.y0)
+            // Almost the whole page, or a speck: draw the page as it is.
+            if (area > full * 0.92f || area < full * 0.001f) null else box
+        }.onFailure { android.util.Log.w("MuPdfDocument", "crop of page $index failed", it) }.getOrNull()
+    }
+
+    /** Page to bitmap: the whole page fitted, or its content box fitted when cropping. */
+    private fun matrix(index: Int, page: Page, width: Int, height: Int): Pair<Matrix, Rect?> {
+        val box = if (crop) contentBox(index, page) else null
+        if (box == null) return AndroidDrawDevice.fitPage(page, width, height) to null
+        val s = minOf(width / (box.x1 - box.x0), height / (box.y1 - box.y0))
+        return Matrix.Translate(-box.x0, -box.y0).concat(Matrix.Scale(s)) to box
+    }
+
     @Synchronized
     override fun render(index: Int, width: Int, height: Int): Bitmap {
         check(!closed) { "document closed" }
-        val page = doc.loadPage(index.coerceIn(0, count - 1))
+        val i = index.coerceIn(0, count - 1)
+        val page = doc.loadPage(i)
         try {
-            return AndroidDrawDevice.drawPageFit(page, width, height)
+            val (m, box) = matrix(i, page, width, height)
+            if (box == null) return AndroidDrawDevice.drawPageFit(page, width, height)
+            val r = Rect(box).transform(m)
+            val bmp = Bitmap.createBitmap(
+                kotlin.math.ceil(r.x1 - r.x0).toInt().coerceIn(1, width),
+                kotlin.math.ceil(r.y1 - r.y0).toInt().coerceIn(1, height),
+                Bitmap.Config.ARGB_8888,
+            )
+            bmp.eraseColor(android.graphics.Color.WHITE)
+            val dev = AndroidDrawDevice(bmp, 0, 0)
+            try { page.run(dev, m, null); dev.close() } finally { dev.destroy() }
+            return bmp
         } finally {
             page.destroy()
         }
@@ -77,7 +132,7 @@ class MuPdfDocument private constructor(
     override fun find(index: Int, width: Int, height: Int, needle: String): List<List<TextRect>> {
         if (needle.isBlank()) return emptyList()
         return withPage(index) { page ->
-            val m = AndroidDrawDevice.fitPage(page, width, height)
+            val m = matrix(index, page, width, height).first
             page.search(needle)?.map { hit -> hit.map { it.box(m) } } ?: emptyList()
         }
     }
@@ -85,7 +140,7 @@ class MuPdfDocument private constructor(
     @Synchronized
     override fun select(index: Int, width: Int, height: Int, x0: Float, y0: Float, x1: Float, y1: Float): TextSelection? =
         withPage(index) { page ->
-            val m = AndroidDrawDevice.fitPage(page, width, height)
+            val m = matrix(index, page, width, height).first
             val inv = Matrix.Inverted(m)
             val a = Point(x0, y0).transform(inv)
             val b = Point(x1, y1).transform(inv)
@@ -103,7 +158,7 @@ class MuPdfDocument private constructor(
 
     @Synchronized
     override fun links(index: Int, width: Int, height: Int): List<PageLink> = withPage(index) { page ->
-        val m = AndroidDrawDevice.fitPage(page, width, height)
+        val m = matrix(index, page, width, height).first
         val links = runCatching { page.links }.getOrNull() ?: return@withPage emptyList()
         if (links.isEmpty()) return@withPage emptyList()
         val st = page.toStructuredText()

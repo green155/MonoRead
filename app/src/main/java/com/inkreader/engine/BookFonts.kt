@@ -78,7 +78,7 @@ class BookFonts(val userDir: File) {
          * draws its own), [lineSpacing] is forced, paragraphs are justified or left-aligned,
          * and the font replaces the book's own unless it is "as in the book".
          */
-        fun css(lineSpacing: Float, font: Font, justify: Boolean): String = buildString {
+        fun css(lineSpacing: Float, font: Font, justify: Boolean, indent: Boolean = false, hyphens: Boolean = false): String = buildString {
             val family = when {
                 font.faces.isNotEmpty() -> {
                     val descriptors = listOf("", "font-weight:bold;", "font-style:italic;", "font-weight:bold;font-style:italic;")
@@ -93,6 +93,8 @@ class BookFonts(val userDir: File) {
             append("html, body { margin: 0 !important; padding: 0 !important; }\n")
             append("body, p, div, li, blockquote { line-height: ${"%.2f".format(java.util.Locale.US, lineSpacing)} !important; }\n")
             append(if (justify) "p { text-align: justify; }\n" else "p { text-align: left !important; }\n")
+            if (indent) append("p { text-indent: 1.5em !important; }\n")
+            append(if (hyphens) "body, p, div, li, blockquote { hyphens: auto; }\n" else "body, p, div, li, blockquote { hyphens: manual !important; }\n")
             if (family != null) {
                 append("body, p, div, span, a, li, blockquote, em, strong, i, b, h1, h2, h3, h4, h5, h6, td, th { font-family: $family !important; }\n")
                 // Code keeps a fixed-width font whatever the text font is.

@@ -46,6 +46,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -62,6 +64,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -111,6 +114,8 @@ import androidx.compose.ui.unit.dp
 import com.inkreader.display.DisplayProfile
 import com.inkreader.engine.Document
 import com.inkreader.engine.BookFonts
+import com.inkreader.engine.Darken
+import com.inkreader.settings.TapZones
 import com.inkreader.engine.DocumentOpener
 import com.inkreader.engine.MuPdfDocument
 import com.inkreader.engine.TocItem
@@ -140,8 +145,8 @@ fun ReaderScreen(
     val style = settings.text[styleProfile] ?: TextSettings.default(styleProfile)
     var fontsVersion by remember { mutableIntStateOf(0) }
     // MuPDF reads line spacing and fonts (user CSS) when it opens a book: a change opens it again.
-    val css = remember(style.lineSpacing, style.font, style.justify, fontsVersion) {
-        BookFonts.css(style.lineSpacing, app.fonts.find(style.font), style.justify)
+    val css = remember(style.lineSpacing, style.font, style.justify, style.indent, style.hyphens, fontsVersion) {
+        BookFonts.css(style.lineSpacing, app.fonts.find(style.font), style.justify, style.indent, style.hyphens)
     }
     var doc by remember(uri) { mutableStateOf<Result<Document>?>(null) }
     LaunchedEffect(uri, css) {
@@ -186,7 +191,7 @@ fun ReaderScreen(
 private enum class Mark { HIGHLIGHT, NOTE, SEARCH }
 
 /** Rectangles drawn over a page, in render pixels. [id] is the highlight's id. */
-private data class Overlay(val rects: List<TextRect>, val mark: Mark, val id: String? = null)
+private data class Overlay(val rects: List<TextRect>, val mark: Mark, val id: String? = null, val style: Int = 0)
 
 /** Saves are queued on one thread so they land in order. */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -212,14 +217,18 @@ private fun Reader(
     val sync = remember { app.sync }
     val text = settings.text[profile] ?: TextSettings.default(profile)
     var fontDialog by remember { mutableStateOf(false) }
+    var goToDialog by remember { mutableStateOf(false) }
     // Metadata title beats the file name ("Junkie" instead of "burroughs_junkie_1953.epub").
     val title = remember(uri) { doc.title ?: saved?.title ?: "" }
-    val toc by produceState<List<TocItem>?>(null, doc) { value = withContext(Dispatchers.Default) { doc.toc() } }
 
     var page by remember(uri) { mutableIntStateOf(0) }
     var pageCount by remember(uri) { mutableIntStateOf(doc.pageCount) }
     var ready by remember(uri) { mutableStateOf(false) }
     var layoutVersion by remember(uri) { mutableIntStateOf(0) }
+    // Chapter pages change with the layout (page size, font): read the contents again after each.
+    val toc by produceState<List<TocItem>?>(null, doc, layoutVersion) {
+        if (layoutVersion > 0) value = withContext(Dispatchers.Default) { doc.toc() }
+    }
     var direction by remember { mutableIntStateOf(1) }
     var menuVisible by remember { mutableStateOf(false) }
     var bookTab by remember { mutableStateOf<Int?>(null) }   // open contents/bookmarks/notes dialog on this tab
@@ -248,13 +257,16 @@ private fun Reader(
     var selecting by remember { mutableStateOf(false) }
     var anchor by remember { mutableStateOf<Offset?>(null) }
     var activeHighlight by remember { mutableStateOf<Highlight?>(null) }
+    var lastStyle by remember { mutableIntStateOf(0) }   // new highlights take the style picked last
     var noteFor by remember { mutableStateOf<Pair<Highlight, Boolean>?>(null) } // highlight, isNew
     val selRequests = remember(doc) { MutableStateFlow<Pair<Offset, Offset>?>(null) }
 
     // Translation card, footnote/link popup, "back to page" after following a link.
     var translating by remember { mutableStateOf<String?>(null) }
     var linkPopup by remember { mutableStateOf<LinkPopup?>(null) }
-    var returnTo by remember(uri) { mutableStateOf<Int?>(null) }
+    // Places to go back to after a jump (link, contents, search, slider): progress, not page,
+    // so they survive a re-layout.
+    val backStack = remember(uri) { mutableStateListOf<Float>() }
 
     // Search.
     var searchOpen by remember { mutableStateOf(false) }
@@ -277,6 +289,16 @@ private fun Reader(
         direction = if (t > page) 1 else -1
         clearSelection()
         page = t
+    }
+
+    /** A jump away from the reading place: remembered for "back". */
+    fun jump(target: Int) {
+        val t = target.coerceIn(0, pageCount - 1)
+        if (abs(t - page) > 1) {
+            backStack.add(progressOf(page, pageCount))
+            if (backStack.size > BACK_LIMIT) backStack.removeAt(0)
+        }
+        goTo(t)
     }
 
     fun runSearch(q: String) {
@@ -344,6 +366,42 @@ private fun Reader(
         }
     }
 
+    // Reading aloud: page by page, turning the page when it has been read.
+    var speaking by remember { mutableStateOf(false) }
+    var speechRate by remember { mutableFloatStateOf(1.0f) }
+    val aloud = remember { lazy { ReadAloud(context) } }
+    DisposableEffect(Unit) { onDispose { if (aloud.isInitialized()) aloud.value.shutdown() } }
+    LaunchedEffect(speaking, page, ready, speechRate) {
+        if (!speaking || !ready) { if (aloud.isInitialized()) aloud.value.stop(); return@LaunchedEffect }
+        val r = aloud.value
+        if (!r.available()) {
+            speaking = false
+            android.widget.Toast.makeText(context, "Нет синтеза речи: установи Google Speech Services или другой движок", android.widget.Toast.LENGTH_LONG).show()
+            return@LaunchedEffect
+        }
+        r.rate = speechRate
+        val p = page
+        val pageText = withContext(Dispatchers.Default) { runCatching { doc.pageText(p) }.getOrDefault("") }
+        if (r.speakPage(pageText)) { if (p < pageCount - 1) goTo(p + 1) else speaking = false } else speaking = false
+    }
+
+    // A full e-ink refresh on request: long press on the footer, closing the menu.
+    var refreshRequests by remember { mutableIntStateOf(0) }
+    suspend fun fullRefresh() {
+        if (profile != DisplayProfile.EINK) return
+        turnsSinceFull = 0
+        if (eink.handlesFullRefresh) { delay(50); eink.fullRefresh(view) }
+        else { flashBlack = true; delay(80); flashBlack = false }
+    }
+    LaunchedEffect(refreshRequests) { if (refreshRequests > 0) fullRefresh() }
+    // The menu leaves ghosts of its buttons on e-ink: one full refresh once it closes.
+    var menuWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(menuVisible, bookTab, searchOpen) {
+        val open = menuVisible || bookTab != null || searchOpen
+        if (menuWasOpen && !open) { delay(150); fullRefresh() }
+        menuWasOpen = open
+    }
+
     // Remember position + e-ink refresh policy on every page change.
     LaunchedEffect(page, ready) {
         if (!ready) return@LaunchedEffect
@@ -390,7 +448,8 @@ private fun Reader(
         val hPx = with(density) { (maxHeight - margin * 2 - footer).roundToPx() }.coerceAtLeast(100)
 
         // Re-paginate reflowable books when the page size or font changes, keeping the reading position.
-        LaunchedEffect(doc, wPx, hPx, text.fontSizePt) {
+        LaunchedEffect(doc, wPx, hPx, text.fontSizePt, text.crop) {
+            doc.cropMargins = text.crop
             val keep = if (firstLayout) null else progressOf(page, pageCount)
             if (doc.isReflowable) {
                 val pxPerPt = density.density * 160f / 72f
@@ -404,6 +463,13 @@ private fun Reader(
                 doc.isReflowable -> (saved.progress * (count - 1)).roundToInt()
                 else -> saved.page
             }.coerceIn(0, count - 1)
+            // Opened from the notes list: go to the note, with "back" to where the reading was.
+            com.inkreader.notes.PendingJump.target?.takeIf { it.first == uri.toString() }?.let { (_, h) ->
+                com.inkreader.notes.PendingJump.target = null
+                val t = (if (doc.isReflowable) (h.progress * (count - 1)).roundToInt() else h.page).coerceIn(0, count - 1)
+                if (abs(t - page) > 1) backStack.add(progressOf(page, count))
+                page = t
+            }
             val relayout = !firstLayout
             firstLayout = false
             clearSelection()
@@ -414,11 +480,14 @@ private fun Reader(
             if (!Covers.exists(context, uri.toString())) withContext(Dispatchers.Default) { Covers.save(context, uri.toString(), doc) }
         }
 
-        val cache = remember(doc, wPx, hPx, layoutVersion) { LruCache<Int, Bitmap>(3) }
+        // Pages are drawn again when the text darkness changes.
+        val darkness = text.darkness
+        val renderVersion = layoutVersion * (TextSettings.MAX_DARKNESS + 1) + darkness
+        val cache = remember(doc, wPx, hPx, renderVersion) { LruCache<Int, Bitmap>(3) }
         suspend fun bitmapFor(i: Int): Bitmap =
-            cache.get(i) ?: withContext(Dispatchers.Default) { doc.render(i, wPx, hPx) }.also { cache.put(i, it) }
+            cache.get(i) ?: withContext(Dispatchers.Default) { Darken.apply(doc.render(i, wPx, hPx), darkness) }.also { cache.put(i, it) }
 
-        LaunchedEffect(page, layoutVersion) {
+        LaunchedEffect(page, renderVersion) {
             if (!ready) return@LaunchedEffect
             for (n in listOf(page + 1, page - 1)) if (n in 0 until pageCount && cache.get(n) == null) runCatching { bitmapFor(n) }
         }
@@ -439,7 +508,7 @@ private fun Reader(
                 buildList {
                     for (h in near) {
                         val r = runCatching { locate(doc, p, wPx, hPx, h.text) }.getOrDefault(emptyList())
-                        if (r.isNotEmpty()) add(Overlay(r, if (h.note.isBlank()) Mark.HIGHLIGHT else Mark.NOTE, h.id))
+                        if (r.isNotEmpty()) add(Overlay(r, if (h.note.isBlank()) Mark.HIGHLIGHT else Mark.NOTE, h.id, h.style))
                     }
                     if (showHits) runCatching { doc.find(p, wPx, hPx, query) }.getOrDefault(emptyList())
                         .forEach { add(Overlay(it, Mark.SEARCH)) }
@@ -462,7 +531,7 @@ private fun Reader(
             if (l.external) { linkPopup = LinkPopup(l.uri, true, null); return }
             scope.launch {
                 val t = withContext(Dispatchers.Default) { runCatching { doc.resolveLink(l.uri, l.label) }.getOrNull() } ?: return@launch
-                if (t.text.isBlank()) { returnTo = page; goTo(t.page) }
+                if (t.text.isBlank()) jump(t.page)
                 else linkPopup = LinkPopup(l.uri, false, t)
             }
         }
@@ -486,13 +555,17 @@ private fun Reader(
             return Offset((p.x - ox) / s, (p.y - oy) / s)
         }
 
+        val zonesRef = rememberUpdatedState(settings.tapZones to settings.leftHanded)
         val gestures = Modifier
             // Restarted on relayout: toBitmap() reads that layout's page cache.
             .pointerInput(doc, layoutVersion, margin) {
                 detectTapGestures(
-                    onLongPress = {},   // long press belongs to text selection, never a page turn
+                    // Long press belongs to text selection, never a page turn. On the footer line
+                    // (no text there) it clears e-ink ghosting.
+                    onLongPress = { pos -> if (pos.y > size.height - (footer + 8.dp).toPx()) refreshRequests++ },
                 ) { pos ->
-                    val third = size.width / 3f
+                    val col = (pos.x / (size.width / 3f)).toInt().coerceIn(0, 2)
+                    val row = (pos.y / (size.height / 3f)).toInt().coerceIn(0, 2)
                     // Links (footnotes) win over page-turn zones; small marks get a finger-sized margin.
                     val m = margin.toPx()
                     val b = toBitmap(pos - Offset(m, m))
@@ -506,9 +579,11 @@ private fun Reader(
                         linkPopup != null -> linkPopup = null
                         selection != null || activeHighlight != null -> clearSelection()
                         menuVisible -> menuVisible = false
-                        pos.x < third -> goTo(page - 1)
-                        pos.x > 2 * third -> goTo(page + 1)
-                        else -> menuVisible = true
+                        else -> when (TapZones.action(zonesRef.value.first, col, row, zonesRef.value.second)) {
+                            TapZones.Action.PREV -> goTo(page - 1)
+                            TapZones.Action.NEXT -> goTo(page + 1)
+                            TapZones.Action.MENU -> menuVisible = true
+                        }
                     }
                 }
             }
@@ -560,19 +635,19 @@ private fun Reader(
                 if (ready) {
                     if (profile == DisplayProfile.COLOR) {
                         AnimatedContent(
-                            targetState = page to layoutVersion,
+                            targetState = page to renderVersion,
                             transitionSpec = {
                                 slideInHorizontally { w -> w * direction } togetherWith slideOutHorizontally { w -> -w * direction }
                             },
                             label = "page",
                         ) { (p, _) ->
                             Box(Modifier.fillMaxSize().background(colors.background)) {
-                                PageImage(p, layoutVersion, colors, profile,
+                                PageImage(p, renderVersion, colors, profile,
                                     if (p == page) pageOverlays else emptyList(), if (p == page) selection else null, ::bitmapFor)
                             }
                         }
                     } else {
-                        PageImage(page, layoutVersion, colors, profile, pageOverlays, selection, ::bitmapFor)
+                        PageImage(page, renderVersion, colors, profile, pageOverlays, selection, ::bitmapFor)
                     }
                     if (bookmarkHere != null) Icon(
                         BookIcons.Bookmark, "Закладка",
@@ -583,6 +658,7 @@ private fun Reader(
             }
             if (ready) Footer(
                 chapter = toc?.lastOrNull { it.page in 0..page }?.title ?: title,
+                chapterLeft = toc?.map { it.page }?.filter { it > page }?.minOrNull()?.let { it - page },
                 page = page, count = pageCount, colors = colors, ticking = profile == DisplayProfile.COLOR,
                 modifier = Modifier.height(footer).padding(horizontal = margin.coerceAtLeast(12.dp)),
             )
@@ -605,14 +681,15 @@ private fun Reader(
             barModifier,
             onCopy = { TextActions.copy(context, sel.text); clearSelection() },
             onHighlight = {
-                updateNotes { it.copy(highlights = it.highlights + Highlight(text = sel.text, page = page, progress = progressOf(page, pageCount))) }
+                updateNotes { it.copy(highlights = it.highlights + Highlight(text = sel.text, page = page, progress = progressOf(page, pageCount), style = lastStyle)) }
                 clearSelection()
             },
             onNote = {
-                noteFor = Highlight(text = sel.text, page = page, progress = progressOf(page, pageCount)) to true
+                noteFor = Highlight(text = sel.text, page = page, progress = progressOf(page, pageCount), style = lastStyle) to true
                 clearSelection()
             },
             onTranslate = { translating = sel.text },
+            onDefine = { TextActions.define(context, sel.text); clearSelection() },
             onShare = { TextActions.share(context, "«${sel.text}»\n— $title"); clearSelection() },
         )
         translating?.let { t ->
@@ -627,7 +704,7 @@ private fun Reader(
         linkPopup?.let { lp ->
             FootnoteCard(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth(), lp,
-                onGo = { returnTo = page; lp.target?.let { goTo(it.page) }; linkPopup = null },
+                onGo = { lp.target?.let { jump(it.page) }; linkPopup = null },
                 onOpenUrl = { TextActions.openUrl(context, lp.uri); linkPopup = null },
                 onClose = { linkPopup = null },
             )
@@ -641,15 +718,32 @@ private fun Reader(
             RemotePositionBar(
                 Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                 device = e.posDeviceName.ifBlank { "другом устройстве" }, page = target, percent = (e.progress * 100).roundToInt(),
-                onGo = { remoteDismissed = e.posAt; returnTo = page; goTo(target) },
+                onGo = { remoteDismissed = e.posAt; jump(target) },
                 onClose = { remoteDismissed = e.posAt },
             )
         }
-        returnTo?.let { back ->
+        var endDismissed by remember(uri) { mutableStateOf(false) }
+        var reviewing by remember(uri) { mutableStateOf(false) }
+        if (ready && page == pageCount - 1 && pageCount > 1 && (entry?.rating ?: 0) == 0 && !endDismissed && !menuVisible &&
+            selection == null && activeHighlight == null && linkPopup == null && translating == null) BookEndBar(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            onRate = { reviewing = true }, onClose = { endDismissed = true },
+        )
+        if (reviewing) ReviewDialog(title, entry?.rating ?: 0, entry?.review.orEmpty(), onDismiss = { reviewing = false }) { stars, words ->
+            reviewing = false; endDismissed = true
+            scope.launch { repo.setReview(uri.toString(), stars, words) }
+        }
+        if (speaking && !menuVisible) ReadAloudBar(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth(), speechRate,
+            onRate = { speechRate = it },
+            onStop = { speaking = false },
+        )
+        backStack.lastOrNull()?.let { p ->
+            val back = pageOf(0, p)
             if (hitIndex < 0 && !menuVisible && back != page) ReturnBar(
                 Modifier.align(Alignment.TopCenter).fillMaxWidth(), back,
-                onReturn = { returnTo = null; goTo(back) },
-                onClose = { returnTo = null },
+                onReturn = { backStack.removeAt(backStack.lastIndex); goTo(back) },
+                onClose = { backStack.clear() },
             )
         }
         activeHighlight?.let { h ->
@@ -659,6 +753,12 @@ private fun Reader(
                 onCopy = { TextActions.copy(context, h.text); clearSelection() },
                 onTranslate = { val t = h.text; clearSelection(); translating = t },
                 onDelete = { updateNotes { a -> a.removeHighlight(h.id) }; clearSelection() },
+            onStyle = {
+                val next = (h.style + 1) % Highlight.STYLES
+                lastStyle = next
+                updateNotes { a -> a.setStyle(h.id, next) }
+                activeHighlight = h.copy(style = next)
+            },
             )
         }
 
@@ -670,16 +770,24 @@ private fun Reader(
             text = text,
             profile = profile,
             onText = { t -> scope.launch { repo.setText(profile, t) } },
+            presets = settings.presets[profile].orEmpty(),
+            onSavePreset = { name -> scope.launch { repo.savePreset(profile, name, text) } },
+            onDeletePreset = { name -> scope.launch { repo.deletePreset(profile, name) } },
             fontName = remember(text.font, fontDialog) { app.fonts.find(text.font).name },
             onFont = { fontDialog = true },
             hasText = doc.hasText,
             bookmarked = bookmarkHere != null,
             onToc = { menuVisible = false; bookTab = 0 },
             onSearch = { menuVisible = false; searchOpen = true },
+            onReadAloud = { menuVisible = false; speaking = true },
             onBookmark = ::toggleBookmark,
             onClose = onClose,
-            goTo = ::goTo,
+            goTo = ::jump,
+            onGoToDialog = { goToDialog = true },
         )
+        if (goToDialog) GoToDialog(page, pageCount, onDismiss = { goToDialog = false }) { t ->
+            goToDialog = false; menuVisible = false; jump(t)
+        }
         if (fontDialog) FontDialog(
             fonts = app.fonts,
             current = text.font,
@@ -691,7 +799,7 @@ private fun Reader(
             BookDialog(
                 toc = toc, bookmarks = notes.bookmarks, highlights = notes.highlights,
                 currentPage = page, pageOf = ::pageOf, initialTab = tab,
-                onPick = { goTo(it); bookTab = null },
+                onPick = { jump(it); bookTab = null },
                 onDeleteBookmark = { b -> updateNotes { a -> a.removeBookmark(b.id) } },
                 onDeleteHighlight = { h -> updateNotes { a -> a.removeHighlight(h.id) } },
                 onEditNote = { h -> noteFor = h to false },
@@ -704,7 +812,7 @@ private fun Reader(
             onPick = { p ->
                 hitIndex = results.indexOfFirst { it.page == p }.coerceAtLeast(0)
                 searchOpen = false; menuVisible = false
-                goTo(p)
+                jump(p)
             },
             onDismiss = { searchOpen = false },
         )
@@ -722,6 +830,10 @@ private fun Reader(
 }
 
 private val WS = Regex("\\s+")
+private const val BACK_LIMIT = 20
+
+/** Highlight colours on colour screens, by style; e-ink draws lines instead (see PageImage). */
+private val HIGHLIGHT_COLORS = listOf(Color(0xFFFFD54F), Color(0xFF81C784), Color(0xFF64B5F6), Color(0xFFF48FB1))
 
 /**
  * Finds a stored highlight on a page by its text. A passage that runs over the page edge
@@ -768,14 +880,21 @@ private fun PageImage(
                         fun TextRect.underline(color: Color, y: Float = 0f) = drawLine(
                             color, Offset(ox + left * s, oy + bottom * s - y), Offset(ox + right * s, oy + bottom * s - y), line)
                         val color = profile == DisplayProfile.COLOR
+                        val dashes = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(line * 3, line * 2))
                         for (o in overlays) for (b in o.rects) when (o.mark) {
                             Mark.HIGHLIGHT, Mark.NOTE -> if (color) {
-                                drawRect(Color(0xFFFFD54F).copy(alpha = if (colors.dark) 0.35f else 0.45f), b.topLeft(), b.size())
+                                val fill = HIGHLIGHT_COLORS[o.style.coerceIn(0, HIGHLIGHT_COLORS.size - 1)]
+                                drawRect(fill.copy(alpha = if (colors.dark) 0.35f else 0.45f), b.topLeft(), b.size())
                                 if (o.mark == Mark.NOTE) b.underline(Color(0xFFFF8F00))
                             } else {
-                                // E-ink: underline instead of a grey fill; double for notes.
-                                b.underline(colors.ink)
-                                if (o.mark == Mark.NOTE) b.underline(colors.ink, line * 2)
+                                // E-ink: no grey fills, a kind of line per style; notes get a second line.
+                                when (o.style) {
+                                    1 -> drawLine(colors.ink, Offset(ox + b.left * s, oy + b.bottom * s), Offset(ox + b.right * s, oy + b.bottom * s), line, pathEffect = dashes)
+                                    2 -> drawLine(colors.ink, Offset(ox + b.left * s, oy + b.bottom * s - line), Offset(ox + b.right * s, oy + b.bottom * s - line), line * 2.5f)
+                                    3 -> drawRect(colors.ink, b.topLeft(), b.size(), style = Stroke(line * 0.75f))
+                                    else -> b.underline(colors.ink)
+                                }
+                                if (o.mark == Mark.NOTE) b.underline(colors.ink, line * (if (o.style == 2) 3.5f else 2f))
                             }
                             Mark.SEARCH -> if (color) {
                                 drawRect(Color(0xFF4FC3F7).copy(alpha = 0.4f), b.topLeft(), b.size())
@@ -796,7 +915,7 @@ private fun PageImage(
 
 
 @Composable
-private fun Footer(chapter: String, page: Int, count: Int, colors: PageColors, ticking: Boolean, modifier: Modifier) {
+private fun Footer(chapter: String, chapterLeft: Int?, page: Int, count: Int, colors: PageColors, ticking: Boolean, modifier: Modifier) {
     val percent = if (count <= 1) 100 else (page * 100) / (count - 1)
     // On a color screen the clock ticks every minute. On e-ink it is set when the page turns:
     // a still page then costs no power at all, while a ticking clock would update the panel.
@@ -810,7 +929,8 @@ private fun Footer(chapter: String, page: Int, count: Int, colors: PageColors, t
     val style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, color = colors.ink.copy(alpha = 0.75f))
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(chapter, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        Text("  $time  ·  ${page + 1}/$count  ·  $percent%", style = style, maxLines = 1)
+        val left = chapterLeft?.takeIf { it > 1 }?.let { "ещё ${it - 1} в главе  ·  " } ?: ""
+        Text("  $left$time  ·  ${page + 1}/$count  ·  $percent%", style = style, maxLines = 1)
     }
 }
 
@@ -823,15 +943,20 @@ private fun ReaderMenu(
     text: TextSettings,
     profile: DisplayProfile,
     onText: (TextSettings) -> Unit,
+    presets: List<com.inkreader.settings.Preset>,
+    onSavePreset: (String) -> Unit,
+    onDeletePreset: (String) -> Unit,
     fontName: String,
     onFont: () -> Unit,
     hasText: Boolean,
     bookmarked: Boolean,
     onToc: () -> Unit,
     onSearch: () -> Unit,
+    onReadAloud: () -> Unit,
     onBookmark: () -> Unit,
     onClose: () -> Unit,
     goTo: (Int) -> Unit,
+    onGoToDialog: () -> Unit,
 ) {
     // Surfaces run under the system bars shown with the menu; their contents stay clear of them.
     Column(Modifier.fillMaxSize()) {
@@ -842,6 +967,7 @@ private fun ReaderMenu(
                     Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     if (hasText) IconButton(onClick = onSearch) { Icon(Icons.Filled.Search, "Поиск") }
+                    if (hasText) IconButton(onClick = onReadAloud) { Icon(Icons.Filled.PlayArrow, "Читать вслух") }
                     IconButton(onClick = onBookmark) {
                         Icon(if (bookmarked) BookIcons.Bookmark else BookIcons.BookmarkBorder,
                             if (bookmarked) "Убрать закладку" else "Добавить закладку")
@@ -853,10 +979,17 @@ private fun ReaderMenu(
         }
         Box(Modifier.weight(1f))
         Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            // Scrolls when the settings don't fit (small screens such as the Palma).
+            Column(
+                Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 var slider by remember(page, count) { mutableFloatStateOf(page.toFloat()) }
-                Text("Страница ${slider.roundToInt() + 1} из $count", modifier = Modifier.padding(top = 8.dp))
+                TextButton(onClick = onGoToDialog, modifier = Modifier.padding(top = 4.dp)) {
+                    Text("Страница ${slider.roundToInt() + 1} из $count · перейти…")
+                }
                 if (count > 1) Slider(
                     value = slider,
                     onValueChange = { slider = it },
@@ -864,7 +997,15 @@ private fun ReaderMenu(
                     valueRange = 0f..(count - 1).toFloat(),
                 )
                 ThemeRow(text.theme, profile) { onText(text.copy(theme = it)) }
+                Stepper("Чёткость", if (text.darkness == 0) "обычная" else "+${text.darkness}",
+                    onMinus = { onText(text.copy(darkness = (text.darkness - 1).coerceAtLeast(0))) },
+                    onPlus = { onText(text.copy(darkness = (text.darkness + 1).coerceAtMost(TextSettings.MAX_DARKNESS))) })
+                if (!reflowable) FilterChip(
+                    selected = text.crop, onClick = { onText(text.copy(crop = !text.crop)) },
+                    label = { Text("Обрезать поля", maxLines = 1) },
+                )
                 if (reflowable) {
+                    PresetRow(presets, text, onApply = onText, onSave = onSavePreset, onDelete = onDeletePreset)
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
                         Text("Шрифт", modifier = Modifier.width(96.dp), maxLines = 1)
                         OutlinedButton(onClick = onFont, modifier = Modifier.weight(1f)) {
@@ -880,6 +1021,16 @@ private fun ReaderMenu(
                     Stepper("Поля", "${text.marginDp} dp",
                         onMinus = { onText(text.copy(marginDp = text.marginDp - 4)) },
                         onPlus = { onText(text.copy(marginDp = text.marginDp + 4)) })
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = text.hyphens, onClick = { onText(text.copy(hyphens = !text.hyphens)) },
+                            label = { Text("Переносы", maxLines = 1) },
+                        )
+                        FilterChip(
+                            selected = text.indent, onClick = { onText(text.copy(indent = !text.indent)) },
+                            label = { Text("Отступ абзаца", maxLines = 1) },
+                        )
+                    }
                     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(true to "По ширине", false to "По левому краю").forEach { (j, label) ->
                             FilterChip(
@@ -892,6 +1043,62 @@ private fun ReaderMenu(
                 }
             }
         }
+    }
+}
+
+/** Saved looks: tap to apply, long press to delete, "+" saves the current one. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun PresetRow(
+    presets: List<com.inkreader.settings.Preset>,
+    text: TextSettings,
+    onApply: (TextSettings) -> Unit,
+    onSave: (String) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    var naming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<String?>(null) }
+    androidx.compose.foundation.layout.FlowRow(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("Наборы", modifier = Modifier.padding(top = 14.dp, end = 4.dp))
+        presets.forEach { p ->
+            val active = p.applyTo(text) == text
+            Box(Modifier.padding(vertical = 4.dp)) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    border = androidx.compose.foundation.BorderStroke(if (active) 2.dp else 1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.combinedClickable(onClick = { onApply(p.applyTo(text)) }, onLongClick = { deleting = p.name }),
+                ) { Text(p.name, maxLines = 1, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) }
+            }
+        }
+        TextButton(onClick = { naming = true }) { Text("+ Сохранить") }
+    }
+    if (naming) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { naming = false },
+            title = { Text("Сохранить набор") },
+            text = {
+                Column {
+                    Text("Шрифт, размер, интервал, поля, чёткость, выравнивание, отступ и переносы.", style = MaterialTheme.typography.bodySmall)
+                    androidx.compose.material3.OutlinedTextField(name, { name = it }, singleLine = true,
+                        placeholder = { Text("Например: Ночное чтение") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                }
+            },
+            confirmButton = { TextButton(onClick = { onSave(name); naming = false }, enabled = name.isNotBlank()) { Text("Сохранить") } },
+            dismissButton = { TextButton(onClick = { naming = false }) { Text("Отмена") } },
+        )
+    }
+    deleting?.let { n ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Удалить набор «$n»?") },
+            confirmButton = { TextButton(onClick = { onDelete(n); deleting = null }) { Text("Удалить") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Отмена") } },
+        )
     }
 }
 

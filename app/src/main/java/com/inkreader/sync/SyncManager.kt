@@ -71,7 +71,7 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
         _status.value = _status.value.copy(running = true)
         try {
             // Fingerprints first: they link this device's files to the other device's.
-            for (b in settings.library) if (b.fp == null && (b.posAt > 0 || b.opened > 0)) {
+            for (b in settings.library) if (b.fp == null && (b.posAt > 0 || b.opened > 0 || b.metaAt > 0)) {
                 BookId.of(context, Uri.parse(b.uri))?.let { repo.setFingerprint(b.uri, it) }
             }
             val all = repo.settings.first().library
@@ -111,9 +111,10 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
         val books = library.groupBy { it.fp!! }.mapNotNull { (fp, copies) ->
             val newest = copies.maxWith(compareBy<RecentBook>({ it.progress }, { it.posAt }))
             val notes = copies.map { AnnotationStore(context, it.uri).load() }.reduce(SyncMerge::mergeNotes)
-            if (newest.posAt == 0L && notes.isEmpty) null
+            val meta = copies.maxBy { it.metaAt }
+            if (newest.posAt == 0L && notes.isEmpty && meta.metaAt == 0L) null
             else fp to SyncBook(fp, newest.title, newest.author, newest.progress, newest.page,
-                newest.posAt, newest.posDevice, newest.posDeviceName, notes)
+                newest.posAt, newest.posDevice, newest.posDeviceName, notes, meta.shelf, meta.collections, meta.rating, meta.review, meta.metaAt)
         }
         return SyncState(books.toMap())
     }
@@ -131,6 +132,13 @@ class SyncManager(private val context: Context, private val repo: SettingsReposi
             }
         }.toMap()
         repo.applySyncedPositions(positions)
+        // Shelf and collections: the latest change among the same book's entries.
+        val meta = library.mapNotNull { b ->
+            merged.books.values.filter { SyncMerge.sameBook(it, b.fp, b.title, b.author) }
+                .maxByOrNull { it.metaAt }?.takeIf { it.metaAt > b.metaAt }
+                ?.let { s -> b.uri to b.copy(shelf = s.shelf, collections = s.collections, rating = s.rating, review = s.review, metaAt = s.metaAt) }
+        }.toMap()
+        if (meta.isNotEmpty()) repo.applySyncedMeta(meta)
         var changed = false
         for (b in library) {
             val shared = merged.books[b.fp]?.notes ?: continue
@@ -157,6 +165,10 @@ object SyncCodec {
                     put("progress", b.progress.toDouble()); put("page", b.page)
                     put("posAt", b.posAt); put("posDevice", b.posDevice); put("posDeviceName", b.posDeviceName)
                     put("notes", AnnotationStore.toJson(b.notes))
+                    if (b.metaAt > 0) {
+                        put("shelf", b.shelf); put("collections", org.json.JSONArray(b.collections)); put("metaAt", b.metaAt)
+                        put("rating", b.rating); put("review", b.review)
+                    }
                 })
             }
         })
@@ -173,6 +185,11 @@ object SyncCodec {
                 progress = b.optDouble("progress", 0.0).toFloat(), page = b.optInt("page"),
                 posAt = b.optLong("posAt"), posDevice = b.optString("posDevice"), posDeviceName = b.optString("posDeviceName"),
                 notes = b.optJSONObject("notes")?.let(AnnotationStore::fromJson) ?: Annotations(),
+                shelf = b.optString("shelf"),
+                collections = b.optJSONArray("collections")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty(),
+                rating = b.optInt("rating"),
+                review = b.optString("review"),
+                metaAt = b.optLong("metaAt"),
             )
         })
     }

@@ -17,6 +17,12 @@ data class SyncBook(
     val posDevice: String,
     val posDeviceName: String,
     val notes: Annotations,
+    val shelf: String = "",
+    val collections: List<String> = emptyList(),
+    val rating: Int = 0,
+    val review: String = "",
+    /** When shelf, collections, rating and review were last set: the later one wins. */
+    val metaAt: Long = 0,
 )
 
 data class SyncState(val books: Map<String, SyncBook> = emptyMap())
@@ -57,7 +63,9 @@ object SyncMerge {
 
     fun mergeBook(a: SyncBook, b: SyncBook): SyncBook {
         val pos = further(a, b)
+        val meta = if (b.metaAt > a.metaAt) b else a
         return pos.copy(
+            shelf = meta.shelf, collections = meta.collections, rating = meta.rating, review = meta.review, metaAt = meta.metaAt,
             title = pos.title.ifBlank { a.title.ifBlank { b.title } },
             author = pos.author ?: a.author ?: b.author,
             notes = mergeNotes(a.notes, b.notes),
