@@ -180,52 +180,65 @@ class MuPdfDocument private constructor(
         val target = runCatching { doc.pageNumberFromLocation(dest) }.getOrDefault(-1)
         if (target !in 0 until count) return null
         val y = if (dest.hasY() && !dest.y.isNaN()) dest.y else 0f
-        return LinkTarget(target, runCatching { footnoteText(target, y, label) }.getOrDefault(""))
+        return LinkTarget(target, runCatching { footnoteText(target, y, label, nextNote(uri)) }.getOrDefault(""))
     }
 
+    /** Where the note after [uri] starts ("#fn16" -> "#fn17"), as (page, y): the end of this note. */
+    private fun nextNote(uri: String): Pair<Int, Float>? {
+        val m = TRAILING_NUMBER.find(uri) ?: return null
+        val next = uri.substring(0, m.range.first) + (m.value.toLong() + 1) + uri.substring(m.range.last + 1)
+        val dest = runCatching { doc.resolveLinkDestination(next) }.getOrNull() ?: return null
+        val page = runCatching { doc.pageNumberFromLocation(dest) }.getOrDefault(-1)
+        if (page !in 0 until count || !dest.hasY() || dest.y.isNaN()) return null
+        return page to dest.y
+    }
+
+    private class NoteBlock(val page: Int, val y0: Float, val y1: Float, val text: String)
+
     /**
-     * Text of the note that starts near [y] on page [index]: its paragraphs without the note's
-     * own label ("1", "[1]"), up to the next note. MuPDF's target position for FB2 notes is off
-     * by the page margin, so the note is found by its number (from the link's [label]) among the
-     * paragraphs around [y]; without a number, paragraphs below [y] are taken.
+     * Text of the note at [y] on page [index], up to [end] (where the next note starts) or the
+     * next numbered note. Notes that carry their own number ("1", "[1]") are found by it, since
+     * some books' target positions are off; otherwise the note is the paragraph at [y].
      */
-    private fun footnoteText(index: Int, y: Float, label: String): String {
+    private fun footnoteText(index: Int, y: Float, label: String, end: Pair<Int, Float>?): String {
         val number = label.filter(Char::isDigit)
-        val blocks = mutableListOf<String>()
+        val blocks = mutableListOf<NoteBlock>()
         var p = index
-        var fromY = if (number.isNotEmpty()) y - 60f else y + 0.5f
         while (p < count && p <= index + 1) {
             withPage(p) { page ->
                 val st = page.toStructuredText()
                 try {
                     st.blocks.orEmpty()
-                        .filter { !it.lines.isNullOrEmpty() && it.bbox.y1 > fromY }
+                        .filter { !it.lines.isNullOrEmpty() && (p > index || it.bbox.y1 > y - 60f) }
                         .sortedBy { it.bbox.y0 }
                         .forEach { b ->
                             val text = TextFix.dehyphenate(b.lines.joinToString("\n") { line ->
                                 buildString { line.chars.orEmpty().forEach { appendCodePoint(it.c) } }.trim()
                             }).replace(WS, " ").trim()
-                            if (text.isNotEmpty()) blocks += text
+                            if (text.isNotEmpty()) blocks += NoteBlock(p, b.bbox.y0, b.bbox.y1, text)
                         }
                 } finally { st.destroy() }
             }
             // Also the next page: the note may start at the bottom of this one and go on there.
-            p++; fromY = -1f
+            p++
         }
-        var list: List<String> = blocks
-        if (number.isNotEmpty()) {
-            val at = blocks.indexOfFirst { b ->
-                (NOTE_LABEL.matches(b) && b.filter(Char::isDigit) == number) ||
-                    NOTE_START.find(b)?.value?.filter(Char::isDigit) == number
-            }
-            if (at >= 0) list = blocks.drop(at)
+        val byNumber = if (number.isEmpty()) -1 else blocks.indexOfFirst { b ->
+            (NOTE_LABEL.matches(b.text) && b.text.filter(Char::isDigit) == number) ||
+                NOTE_START.find(b.text)?.value?.filter(Char::isDigit) == number
         }
-        if (list.firstOrNull()?.let { NOTE_LABEL.matches(it) } == true) list = list.drop(1)
+        val start = if (byNumber >= 0) byNumber
+            else blocks.indexOfFirst { it.page > index || it.y1 > y + 0.5f }.takeIf { it >= 0 } ?: return ""
+        var list = blocks.drop(start)
+        if (list.firstOrNull()?.let { NOTE_LABEL.matches(it.text) } == true) list = list.drop(1)
         val out = StringBuilder()
         for ((i, b) in list.withIndex()) {
-            if (i > 0 && (NOTE_LABEL.matches(b) || NOTE_START.containsMatchIn(b) || out.length >= 300)) break
+            if (i > 0) {
+                if (end != null && (b.page > end.first || (b.page == end.first && b.y1 > end.second + 0.5f))) break
+                if (NOTE_LABEL.matches(b.text) || NOTE_START.containsMatchIn(b.text)) break
+                if (end == null && out.length >= 300) break
+            }
             if (out.isNotEmpty()) out.append("\n\n")
-            out.append(b)
+            out.append(b.text)
             if (out.length > 2000) break
         }
         return out.toString()
@@ -297,6 +310,7 @@ class MuPdfDocument private constructor(
 }
 
 private val WS = Regex("\\s+")
+private val TRAILING_NUMBER = Regex("""\d+(?=\D*$)""")
 /** A note's label on its own line: "1", "[12]", "(3)", "4.", "*". */
 private val NOTE_LABEL = Regex("""^(\[?\(?\d{1,4}[\]).]?|\*{1,3})$""")
 /** A paragraph that starts with a note label: "2. Text", "[2] Text". */
