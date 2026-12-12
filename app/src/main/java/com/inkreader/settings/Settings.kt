@@ -50,6 +50,8 @@ data class Settings(
      * 0 = the phone's own timeout, [AWAKE_ALWAYS] = never off while a book is open.
      */
     val awake: Map<DisplayProfile, Int> = DisplayProfile.entries.associateWith { defaultAwake(it) },
+    /** The user's own Anthropic API key for the reading assistant; kept on this device, never synced. */
+    val aiKey: String? = null,
 ) {
     /** Every collection name in use, sorted. */
     val collections: List<String> get() = library.flatMap { it.collections }.distinct().sortedBy { it.lowercase() }
@@ -200,6 +202,7 @@ class SettingsRepository(private val context: Context) {
         val covers = booleanPreferencesKey("library_covers")
         fun presets(p: DisplayProfile) = stringPreferencesKey("presets_${p.name}")
         fun awake(p: DisplayProfile) = intPreferencesKey("awake_${p.name}")
+        val aiKey = stringPreferencesKey("ai_key")
     }
 
     val settings: Flow<Settings> = context.dataStore.data.map { p ->
@@ -219,6 +222,7 @@ class SettingsRepository(private val context: Context) {
             covers = p[K.covers] ?: true,
             presets = DisplayProfile.entries.associateWith { Preset.decode(p[K.presets(it)], it) },
             awake = DisplayProfile.entries.associateWith { p[K.awake(it)] ?: Settings.defaultAwake(it) },
+            aiKey = p[K.aiKey]?.takeIf { it.isNotBlank() },
             text = DisplayProfile.entries.associateWith { prof ->
                 val d = TextSettings.default(prof)
                 TextSettings(
@@ -263,6 +267,10 @@ class SettingsRepository(private val context: Context) {
     suspend fun setLeftHanded(on: Boolean) = context.dataStore.edit { it[K.leftHanded] = on }
     suspend fun setInvertVolume(on: Boolean) = context.dataStore.edit { it[K.invertVolume] = on }
     suspend fun setCovers(on: Boolean) = context.dataStore.edit { it[K.covers] = on }
+    suspend fun setAiKey(key: String?) = context.dataStore.edit {
+        val k = key?.trim().orEmpty()
+        if (k.isEmpty()) it.remove(K.aiKey) else it[K.aiKey] = k
+    }
     suspend fun setAwake(profile: DisplayProfile, minutes: Int) = context.dataStore.edit { it[K.awake(profile)] = minutes }
 
     /** Saves [text] under [name] (replacing a preset of that name). */

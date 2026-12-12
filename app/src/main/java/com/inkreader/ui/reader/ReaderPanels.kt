@@ -163,10 +163,11 @@ fun SelectionBar(
     onTranslate: () -> Unit,
     onDefine: () -> Unit,
     onShare: () -> Unit,
+    onAsk: () -> Unit,
 ) {
     ActionBar(modifier, listOf(
-        "Перевести" to onTranslate, "Словарь" to onDefine, "Выделить" to onHighlight, "Заметка" to onNote,
-        "Копировать" to onCopy, "Поделиться" to onShare,
+        "Спросить ИИ" to onAsk, "Перевести" to onTranslate, "Словарь" to onDefine, "Выделить" to onHighlight,
+        "Заметка" to onNote, "Копировать" to onCopy, "Поделиться" to onShare,
     ))
 }
 
@@ -701,3 +702,99 @@ fun BookEndBar(modifier: Modifier, onRate: () -> Unit, onClose: () -> Unit) {
         }
     }
 }
+
+/**
+ * Claude's answers about a selected passage. Opens with an explanation; follow-up questions keep
+ * the conversation. [live]: the answer is shown as it streams in (colour screens); on e-ink it
+ * appears once, whole, so the screen is not redrawn for every word.
+ */
+@Composable
+fun AskCard(
+    modifier: Modifier,
+    book: com.inkreader.ai.ClaudeAssistant.Book,
+    apiKey: String?,
+    live: Boolean,
+    onCopy: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var turns by remember(book) { mutableStateOf(listOf<com.inkreader.ai.ClaudeAssistant.Turn>()) }
+    var pending by remember(book) { mutableStateOf<String?>(null) }   // question being answered
+    var partial by remember(book) { mutableStateOf("") }
+    var error by remember(book) { mutableStateOf<String?>(null) }
+    var draft by remember(book) { mutableStateOf("") }
+    var job by remember(book) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val scroll = rememberScrollState()
+
+    fun ask(question: String) {
+        val key = apiKey ?: return
+        if (pending != null || question.isBlank()) return
+        val history = turns
+        pending = question; partial = ""; error = null
+        job = scope.launch {
+            try {
+                val answer = com.inkreader.ai.ClaudeAssistant.ask(key, book, history, question) { text ->
+                    if (live) scope.launch { partial = text }
+                }
+                turns = history + com.inkreader.ai.ClaudeAssistant.Turn(question, answer)
+            } catch (e: com.inkreader.ai.ClaudeAssistant.Failure) {
+                error = e.message
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "Не удалось получить ответ: ${e.message?.take(160)}"
+            } finally {
+                pending = null; partial = ""
+            }
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(book, apiKey) { if (apiKey != null && turns.isEmpty()) ask(EXPLAIN) }
+    androidx.compose.runtime.DisposableEffect(book) { onDispose { job?.cancel() } }
+    androidx.compose.runtime.LaunchedEffect(turns.size, partial.length / 200) { scroll.scrollTo(scroll.maxValue) }
+
+    CardSurface(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("ИИ-помощник", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Закрыть") }
+        }
+        Column(Modifier.heightIn(max = 360.dp).verticalScroll(scroll)) {
+            Text("«${book.passage}»", fontStyle = FontStyle.Italic, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall)
+            if (apiKey == null) {
+                Text("Добавьте свой ключ API Claude: Настройки (шестерёнка в библиотеке) → ИИ-помощник.",
+                    Modifier.padding(vertical = 12.dp))
+            }
+            turns.forEachIndexed { i, t ->
+                if (i > 0 || t.question != EXPLAIN) Text(t.question, style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(top = 12.dp))
+                Text(t.answer, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 6.dp))
+            }
+            pending?.let { q ->
+                if (q != EXPLAIN || turns.isNotEmpty()) Text(q, style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(top = 12.dp))
+                Text(partial.ifEmpty { "Думаю…" }, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 6.dp))
+            }
+            error?.let { Text(it, Modifier.padding(vertical = 12.dp)) }
+        }
+        if (apiKey != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = draft, onValueChange = { draft = it }, singleLine = true,
+                    placeholder = { Text("Свой вопрос…") }, modifier = Modifier.weight(1f),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { ask(draft.trim()); draft = "" }),
+                )
+                TextButton(enabled = pending == null && draft.isNotBlank(), onClick = { ask(draft.trim()); draft = "" }) { Text("Спросить") }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                if (turns.isEmpty() && error != null) TextButton(onClick = { ask(EXPLAIN) }) { Text("Ещё раз") }
+                if (turns.isNotEmpty()) {
+                    TextButton(enabled = pending == null, onClick = { ask("Расскажи подробнее.") }) { Text("Подробнее") }
+                    TextButton(onClick = { onCopy(turns.last().answer) }) { Text("Копировать") }
+                }
+            }
+        }
+    }
+}
+
+private const val EXPLAIN = "Объясни этот фрагмент."
