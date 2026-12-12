@@ -6,6 +6,13 @@
 
     <!-- Apps that act on selected text (dictionaries, translators): the "Словарь" action. -->
     <queries>
+        <!-- AI assistant apps that "Спросить ИИ" hands a question to. -->
+        <package android:name="com.anthropic.claude" />
+        <package android:name="com.openai.chatgpt" />
+        <package android:name="com.google.android.apps.bard" />
+        <package android:name="ai.perplexity.app.android" />
+        <package android:name="com.microsoft.copilot" />
+        <package android:name="com.deepseek.chat" />
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT" />
             <data android:mimeType="text/plain" />

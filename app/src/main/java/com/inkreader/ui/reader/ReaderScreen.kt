@@ -705,6 +705,13 @@ private fun Reader(
             onTranslate = { translating = sel.text },
             onDefine = { TextActions.define(context, sel.text); clearSelection() },
             onShare = { TextActions.share(context, "«${sel.text}»\n— $title"); clearSelection() },
+            onAsk = {
+                val prompt = TextActions.askPrompt(
+                    title, doc.author, (progressOf(page, pageCount) * 100).roundToInt(),
+                    runCatching { doc.pageText(page) }.getOrDefault(""), sel.text,
+                )
+                TextActions.askAssistant(context, prompt); clearSelection()
+            },
         )
         translating?.let { t ->
             TranslateCard(

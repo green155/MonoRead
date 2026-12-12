@@ -99,6 +99,44 @@ object TextActions {
         if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Скопировано", Toast.LENGTH_SHORT).show()
     }
 
+    /** AI assistant apps that take shared text, most likely first. */
+    private val ASSISTANTS = listOf(
+        "com.anthropic.claude", "com.openai.chatgpt", "com.google.android.apps.bard",
+        "ai.perplexity.app.android", "com.microsoft.copilot", "com.deepseek.chat",
+    )
+
+    /** The question sent to an assistant about [passage]: what the book is, the page, no spoilers. */
+    fun askPrompt(title: String, author: String?, percent: Int, pageText: String, passage: String) = buildString {
+        append("Я читаю «").append(title.ifBlank { "книгу" }).append("»")
+        author?.takeIf { it.isNotBlank() }?.let { append(" (").append(it).append(")") }
+        append(", сейчас примерно на ").append(percent).append("%. ")
+        append("Объясни коротко, по-русски, выделенный фрагмент в контексте этой сцены: смысл, реалии, ")
+        append("устаревшие и иностранные слова. Не рассказывай, что будет дальше в книге.\n\n")
+        append("Фрагмент: «").append(passage).append("»")
+        val page = pageText.trim()
+        if (page.isNotEmpty()) append("\n\nТекст страницы:\n").append(page.take(3000))
+    }
+
+    /**
+     * Hands [prompt] to an AI assistant app (Claude, ChatGPT, Gemini…): straight to it when only
+     * one is installed, else a chooser with them first. Also copied, for apps that ignore shared text.
+     */
+    fun askAssistant(context: Context, prompt: String) {
+        copy(context, prompt)
+        val pm = context.packageManager
+        val base = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, prompt)
+        val apps = ASSISTANTS.map { Intent(base).setPackage(it) }
+            .filter { pm.queryIntentActivities(it, 0).isNotEmpty() }
+        val intent = when (apps.size) {
+            0 -> Intent.createChooser(base, "Спросить ИИ")
+            1 -> apps[0]
+            else -> Intent.createChooser(apps[0], "Спросить ИИ")
+                .putExtra(Intent.EXTRA_INITIAL_INTENTS, apps.drop(1).toTypedArray())
+        }
+        runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { context.startActivity(Intent.createChooser(base, "Спросить ИИ").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
     fun share(context: Context, text: String) {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
         context.startActivity(Intent.createChooser(send, "Поделиться"))
@@ -163,9 +201,10 @@ fun SelectionBar(
     onTranslate: () -> Unit,
     onDefine: () -> Unit,
     onShare: () -> Unit,
+    onAsk: () -> Unit,
 ) {
     ActionBar(modifier, listOf(
-        "Перевести" to onTranslate, "Словарь" to onDefine, "Выделить" to onHighlight, "Заметка" to onNote,
+        "Спросить ИИ" to onAsk, "Перевести" to onTranslate, "Словарь" to onDefine, "Выделить" to onHighlight, "Заметка" to onNote,
         "Копировать" to onCopy, "Поделиться" to onShare,
     ))
 }
