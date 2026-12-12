@@ -12,8 +12,8 @@ android {
         applicationId = "com.inkreader"
         minSdk = 30          // Boox Palma: Android 11
         targetSdk = 35
-        versionCode = 20
-        versionName = "0.11.0"
+        versionCode = 19
+        versionName = "0.10.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
@@ -68,7 +68,6 @@ dependencies {
 
     // Book engines
     implementation("com.artifex.mupdf:fitz:1.28.5")          // PDF, XPS, EPUB, FB2, MOBI, CBZ, TXT, HTML, MD, DOCX/XLSX/PPTX, images (AGPL)
-    implementation("com.anthropic:anthropic-java:3.21.0")    // Claude: explain a passage in the book's context
     implementation("com.github.junrar:junrar:7.6.1")         // CBR (RAR4)
     implementation("org.apache.commons:commons-compress:1.28.0") // CB7
     implementation("org.tukaani:xz:1.12")                    // LZMA for 7z

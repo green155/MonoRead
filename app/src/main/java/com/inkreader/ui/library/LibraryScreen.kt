@@ -576,8 +576,6 @@ private fun SettingsDialog(settings: Settings, repo: SettingsRepository, onDismi
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 AwakeSection(settings, repo)
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
-                AiSection(settings, repo)
-                HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 TapZonesSection(settings, repo)
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 SyncSection(settings, repo)
@@ -742,36 +740,6 @@ private fun describeSignIn(e: Throwable): String {
 }
 
 /** 3×3 grid over the page: each cell switches Назад → Вперёд → Меню on tap. */
-/** The API key for the reading assistant (Claude). */
-@Composable
-private fun AiSection(settings: Settings, repo: SettingsRepository) {
-    val scope = rememberCoroutineScope()
-    var draft by remember { mutableStateOf("") }
-    Text("ИИ-помощник (Claude)", style = MaterialTheme.typography.titleSmall)
-    Text(
-        "Выделите текст в книге и нажмите «Спросить ИИ»: Claude объяснит фрагмент с учётом страницы, " +
-            "без спойлеров. Нужен свой ключ API: console.anthropic.com → API Keys. Оплата по запросам, " +
-            "одно объяснение стоит меньше цента. Ключ хранится в настройках приложения и не передаётся при синхронизации.",
-        style = MaterialTheme.typography.bodySmall,
-    )
-    if (settings.aiKey != null) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Ключ: …${settings.aiKey.takeLast(4)}", modifier = Modifier.weight(1f))
-            TextButton(onClick = { scope.launch { repo.setAiKey(null) } }) { Text("Удалить") }
-        }
-    } else {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            androidx.compose.material3.OutlinedTextField(
-                value = draft, onValueChange = { draft = it.trim() }, singleLine = true,
-                placeholder = { Text("sk-ant-…") },
-                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(enabled = draft.isNotEmpty(), onClick = { scope.launch { repo.setAiKey(draft); draft = "" } }) { Text("Сохранить") }
-        }
-    }
-}
-
 /** How long the screen stays on while reading, for the current display profile. */
 @Composable
 private fun AwakeSection(settings: Settings, repo: SettingsRepository) {

@@ -263,7 +263,6 @@ private fun Reader(
 
     // Translation card, footnote/link popup, "back to page" after following a link.
     var translating by remember { mutableStateOf<String?>(null) }
-    var asking by remember { mutableStateOf<com.inkreader.ai.ClaudeAssistant.Book?>(null) }
     var linkPopup by remember { mutableStateOf<LinkPopup?>(null) }
     // Places to go back to after a jump (link, contents, search, slider): progress, not page,
     // so they survive a re-layout.
@@ -282,7 +281,7 @@ private fun Reader(
     fun pageOf(p: Int, progress: Float) =
         (if (doc.isReflowable) (progress * (pageCount - 1)).roundToInt() else p).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
 
-    fun clearSelection() { selection = null; activeHighlight = null; anchor = null; selecting = false; translating = null; asking = null }
+    fun clearSelection() { selection = null; activeHighlight = null; anchor = null; selecting = false; translating = null }
 
     fun goTo(target: Int) {
         val t = target.coerceIn(0, pageCount - 1)
@@ -692,7 +691,7 @@ private fun Reader(
         val sel = selection
         val barAtTop = sel != null && (sel.rects.lastOrNull()?.bottom ?: 0f) > hPx * 0.6f
         val barModifier = Modifier.align(if (barAtTop) Alignment.TopCenter else Alignment.BottomCenter).fillMaxWidth()
-        if (sel != null && !selecting && translating == null && asking == null) SelectionBar(
+        if (sel != null && !selecting && translating == null) SelectionBar(
             barModifier,
             onCopy = { TextActions.copy(context, sel.text); clearSelection() },
             onHighlight = {
@@ -706,21 +705,7 @@ private fun Reader(
             onTranslate = { translating = sel.text },
             onDefine = { TextActions.define(context, sel.text); clearSelection() },
             onShare = { TextActions.share(context, "«${sel.text}»\n— $title"); clearSelection() },
-            onAsk = {
-                asking = com.inkreader.ai.ClaudeAssistant.Book(
-                    title = title, author = doc.author, percent = (progressOf(page, pageCount) * 100).roundToInt(),
-                    pageText = runCatching { doc.pageText(page) }.getOrDefault(""), passage = sel.text,
-                )
-            },
         )
-        asking?.let { book ->
-            AskCard(
-                Modifier.align(if (barAtTop) Alignment.TopCenter else Alignment.BottomCenter).fillMaxWidth(),
-                book = book, apiKey = settings.aiKey, live = profile != DisplayProfile.EINK,
-                onCopy = { TextActions.copy(context, it) },
-                onClose = { clearSelection() },
-            )
-        }
         translating?.let { t ->
             TranslateCard(
                 Modifier.align(if (barAtTop) Alignment.TopCenter else Alignment.BottomCenter).fillMaxWidth(),
