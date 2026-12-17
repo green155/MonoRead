@@ -7,6 +7,8 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -55,6 +57,7 @@ class MainActivity : ComponentActivity() {
                         settings = s,
                         repo = repo,
                         onClose = { openBook = null },
+                        onReopen = { openBook = it },
                     )
                 }
             }
@@ -81,10 +84,18 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
-        runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        val repo = (application as InkReaderApp).settings
         val title = com.inkreader.engine.DocumentOpener.displayName(this, uri)
-        lifecycleScope.launch { (application as InkReaderApp).settings.touchBookIfNew(uri.toString(), title) }
-        openedFromIntent.value = uri.toString()
+        lifecycleScope.launch {
+            // Read now, while the opening app's permission lasts: kept, or reached another way.
+            val folders = repo.settings.first().folders
+            val kept = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.inkreader.engine.BookAccess.keep(this@MainActivity, uri, folders)
+            }.toString()
+            repo.moveBook(uri.toString(), kept)
+            repo.touchBookIfNew(kept, title)
+            openedFromIntent.value = kept
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

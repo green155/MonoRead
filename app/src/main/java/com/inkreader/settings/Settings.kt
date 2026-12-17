@@ -338,6 +338,24 @@ class SettingsRepository(private val context: Context) {
         p[K.recent] = encodeRecent(list.filter { it.uri != book.uri } + updated)
     }
 
+    /**
+     * The book at [from] is now reached at [to] (permission lost, file found again): its place,
+     * shelf and notes move along. If [to] is already in the library, the entry read further wins.
+     */
+    suspend fun moveBook(from: String, to: String) {
+        if (from == to) return
+        context.dataStore.edit { p ->
+            val list = decodeRecent(p[K.recent])
+            val old = list.firstOrNull { it.uri == from } ?: return@edit
+            val there = list.firstOrNull { it.uri == to }
+            val moved = if (there != null && there.progress > old.progress) there else old.copy(uri = to)
+            p[K.recent] = encodeRecent(list.filter { it.uri != from && it.uri != to } + moved)
+        }
+        val notesFrom = AnnotationStore(context, from)
+        val notesTo = AnnotationStore(context, to)
+        if (notesTo.load().isEmpty && !notesFrom.load().isEmpty) notesTo.save(notesFrom.load())
+    }
+
     /** Adds a book opened from another app or the picker without losing a saved position. */
     suspend fun touchBookIfNew(uri: String, title: String) = addBooks(listOf(uri to title))
 

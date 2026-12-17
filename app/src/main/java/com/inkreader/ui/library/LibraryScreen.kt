@@ -222,13 +222,14 @@ private fun finishRemoval(context: android.content.Context, rm: Removal) {
         if (rm.withNotes || rm.withFile) AnnotationStore(context, uri).delete()
         val u = Uri.parse(uri)
         if (rm.withFile) {
-            val ok = runCatching { DocumentsContract.deleteDocument(context.contentResolver, u) }.getOrDefault(false)
+            val ok = if (com.inkreader.engine.BookAccess.isOwnCopy(context, u)) java.io.File(u.path!!).delete()
+                else runCatching { DocumentsContract.deleteDocument(context.contentResolver, u) }.getOrDefault(false)
             if (!ok) android.os.Handler(android.os.Looper.getMainLooper()).post {
                 android.widget.Toast.makeText(context, "Файл удалить не удалось: приложение-источник не разрешает", android.widget.Toast.LENGTH_LONG).show()
             }
         }
         // Keep the read permission while notes are kept (the book can come back), and for folder books.
-        if ((rm.withNotes || rm.withFile) && !DocumentsContract.isTreeUri(u)) runCatching {
+        if ((rm.withNotes || rm.withFile) && u.scheme == "content" && !DocumentsContract.isTreeUri(u)) runCatching {
             context.contentResolver.releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }

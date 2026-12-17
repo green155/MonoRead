@@ -138,6 +138,7 @@ fun ReaderScreen(
     settings: Settings,
     repo: SettingsRepository,
     onClose: () -> Unit,
+    onReopen: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as InkReaderApp
@@ -174,16 +175,48 @@ fun ReaderScreen(
             null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Открываю…") }
             else -> r.fold(
                 onSuccess = { Reader(it, uri, saved, settings, repo, colors, onClose, onFontsChanged = { fontsVersion++ }) },
-                onFailure = { e ->
-                    Column(Modifier.safeDrawingPadding().padding(24.dp)) {
-                        Text("Не удалось открыть файл", style = MaterialTheme.typography.titleLarge)
-                        Spacer(Modifier.padding(4.dp))
-                        Text(e.message ?: e.javaClass.simpleName)
-                        Spacer(Modifier.padding(8.dp))
-                        OutlinedButton(onClick = onClose) { Text("В библиотеку") }
-                    }
-                },
+                onFailure = { e -> OpenFailure(e, uri, settings, repo, onClose, onReopen) },
             )
+        }
+    }
+}
+
+/**
+ * A book that would not open. Lost read permission (Android drops a file manager's temporary
+ * one when the app restarts) is mended through a library folder holding the file, or by
+ * finding the file again; place and notes move to the new address.
+ */
+@Composable
+private fun OpenFailure(e: Throwable, uri: Uri, settings: Settings, repo: SettingsRepository, onClose: () -> Unit, onReopen: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val denied = remember(e) { com.inkreader.engine.BookAccess.isDenied(e) }
+    fun reopenAt(to: Uri) = scope.launch { repo.moveBook(uri.toString(), to.toString()); onReopen(to.toString()) }
+    LaunchedEffect(e) {
+        if (!denied) return@LaunchedEffect
+        val viaFolder = withContext(Dispatchers.IO) { com.inkreader.engine.BookAccess.viaFolder(context, uri, settings.folders) }
+        if (viaFolder != null) reopenAt(viaFolder)
+    }
+    val find = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { picked: Uri? ->
+        if (picked != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(picked, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            reopenAt(picked)
+        }
+    }
+    Column(Modifier.safeDrawingPadding().padding(24.dp)) {
+        Text(if (denied) "Нет доступа к файлу" else "Не удалось открыть файл", style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.padding(4.dp))
+        Text(
+            if (denied) "Книгу открывали из другого приложения, и Android отозвал временный доступ к файлу. " +
+                "Найдите её ещё раз — место чтения и заметки сохранятся. Чтобы такого не было, добавьте папку с книгами в библиотеку."
+            else e.message ?: e.javaClass.simpleName,
+        )
+        Spacer(Modifier.padding(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (denied) OutlinedButton(onClick = { find.launch(arrayOf("*/*")) }) { Text("Найти файл") }
+            OutlinedButton(onClick = onClose) { Text("В библиотеку") }
         }
     }
 }
