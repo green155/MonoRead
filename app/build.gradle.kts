@@ -12,8 +12,8 @@ android {
         applicationId = "com.inkreader"
         minSdk = 30          // Boox Palma: Android 11
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.11.2"
+        versionCode = 23
+        versionName = "0.12.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }

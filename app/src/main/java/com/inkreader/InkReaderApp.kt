@@ -13,7 +13,22 @@ class InkReaderApp : Application() {
     lateinit var sync: SyncManager
         private set
     /** Fonts for reflowable books: MuPDF's own, Android's, and those the user added. */
-    val fonts by lazy { com.inkreader.engine.BookFonts(java.io.File(filesDir, "fonts")) }
+    val fonts by lazy { com.inkreader.engine.BookFonts(java.io.File(filesDir, "fonts"), bundledFonts()) }
+
+    /** Fonts shipped in assets, copied out once: MuPDF loads fonts from files. */
+    private fun bundledFonts(): java.io.File {
+        val dir = java.io.File(filesDir, "bundled-fonts").apply { mkdirs() }
+        for (name in com.inkreader.engine.BookFonts.BUNDLED) {
+            val out = java.io.File(dir, name)
+            if (out.length() > 0) continue
+            runCatching {
+                val tmp = java.io.File(dir, "$name.tmp")
+                assets.open("fonts/$name").use { i -> tmp.outputStream().use { i.copyTo(it) } }
+                tmp.renameTo(out)
+            }
+        }
+        return dir
+    }
 
     override fun onCreate() {
         super.onCreate()

@@ -48,6 +48,12 @@ class LibraryScanner(private val context: Context, private val repo: SettingsRep
                         _progress.value = Progress(i, todo.size, "Читаю книги")
                         scanBook(book.uri)
                     }
+                    // Series: also for books scanned by older versions (only the file's head is read).
+                    val noSeries = repo.settings.first().library.filter { it.metaVer < com.inkreader.settings.RecentBook.META_VERSION }
+                    for ((i, book) in noSeries.withIndex()) {
+                        _progress.value = Progress(i, noSeries.size, "Ищу серии")
+                        repo.setSeries(book.uri, readSeries(book.uri))
+                    }
                 } finally {
                     _progress.value = null
                 }
@@ -73,6 +79,15 @@ class LibraryScanner(private val context: Context, private val repo: SettingsRep
         repo.setScanned(uri, title, author)
         com.inkreader.sync.BookId.of(context, Uri.parse(uri))?.let { repo.setFingerprint(uri, it) }
     }
+
+    private fun readSeries(uri: String): com.inkreader.engine.BookSeries? = runCatching {
+        val u = Uri.parse(uri)
+        val name = DocumentOpener.displayName(context, u)
+        val format = BookFormat.fromName(name) ?: return null
+        val input = if (u.scheme == "file" || u.scheme == null) java.io.File(u.path!!).inputStream()
+            else context.contentResolver.openInputStream(u) ?: return null
+        input.buffered().use { com.inkreader.engine.BookSeries.read(format, it) }
+    }.getOrNull()
 
     private companion object {
         /** Openable, but in a folder these are photos and archives, not books. */

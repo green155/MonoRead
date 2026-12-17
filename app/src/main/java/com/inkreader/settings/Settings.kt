@@ -91,8 +91,8 @@ data class TextSettings(
     companion object {
         const val MAX_DARKNESS = 3
         fun default(p: DisplayProfile) = when (p) {
-            DisplayProfile.EINK -> TextSettings(fontSizePt = 8f, marginDp = 12, theme = PageTheme.DAY, darkness = 1)
-            DisplayProfile.COLOR -> TextSettings(fontSizePt = 7f, marginDp = 16)
+            DisplayProfile.EINK -> TextSettings(fontSizePt = 8f, marginDp = 12, theme = PageTheme.DAY, darkness = 1, font = "literata")
+            DisplayProfile.COLOR -> TextSettings(fontSizePt = 7f, marginDp = 16, font = "literata")
         }
     }
 }
@@ -126,6 +126,11 @@ data class RecentBook(
     val review: String = "",
     /** When [shelf], [collections], [rating] or [review] last changed (for sync: the later change wins). */
     val metaAt: Long = 0,
+    /** Series from the book's metadata ("" = none) and the number in it (0 = unknown). */
+    val series: String = "",
+    val seriesNo: Float = 0f,
+    /** Which metadata the scanner has read: [META_VERSION] once series are known too. */
+    val metaVer: Int = 0,
 ) {
     val started get() = progress > 0f || page > 0
     val status: Shelf get() = when {
@@ -136,6 +141,7 @@ data class RecentBook(
     }
 
     companion object {
+        const val META_VERSION = 1
         const val SHELF_WANT = "want"
         const val SHELF_DONE = "done"
     }
@@ -380,6 +386,13 @@ class SettingsRepository(private val context: Context) {
         })
     }
 
+    suspend fun setSeries(uri: String, series: com.inkreader.engine.BookSeries?) = context.dataStore.edit { p ->
+        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).map {
+            if (it.uri != uri) it
+            else it.copy(series = series?.name.orEmpty(), seriesNo = series?.number ?: 0f, metaVer = RecentBook.META_VERSION)
+        })
+    }
+
     suspend fun setFingerprint(uri: String, fp: String) = context.dataStore.edit { p ->
         p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).map { if (it.uri == uri) it.copy(fp = fp) else it })
     }
@@ -440,6 +453,8 @@ class SettingsRepository(private val context: Context) {
                 if (b.rating > 0) put("rating", b.rating)
                 if (b.review.isNotEmpty()) put("review", b.review)
                 if (b.metaAt > 0) put("metaAt", b.metaAt)
+                if (b.series.isNotEmpty()) { put("series", b.series); put("seriesNo", b.seriesNo.toDouble()) }
+                if (b.metaVer > 0) put("metaVer", b.metaVer)
             })
         }
     }.toString()
@@ -469,6 +484,9 @@ class SettingsRepository(private val context: Context) {
                     rating = o.optInt("rating"),
                     review = o.optString("review"),
                     metaAt = o.optLong("metaAt"),
+                    series = o.optString("series"),
+                    seriesNo = o.optDouble("seriesNo", 0.0).toFloat(),
+                    metaVer = o.optInt("metaVer"),
                 )
             }
         }.getOrDefault(emptyList())

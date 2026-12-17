@@ -7,7 +7,7 @@ import java.io.File
  * mono); others come as font files through CSS @font-face: Android's system fonts and fonts
  * the user added (copied into [userDir]).
  */
-class BookFonts(val userDir: File) {
+class BookFonts(val userDir: File, private val bundledDir: File? = null) {
     /** [faces]: regular, bold, italic, bold italic file (only regular is required). */
     data class Font(
         val id: String,
@@ -17,9 +17,17 @@ class BookFonts(val userDir: File) {
         val user: Boolean = false,
     )
 
-    fun all(): List<Font> = builtIn + system() + user()
+    fun all(): List<Font> = listOfNotNull(literata()) + builtIn + system() + user()
 
     fun find(id: String): Font = all().firstOrNull { it.id == id } ?: builtIn.first()
+
+    /** Literata (SIL OFL), drawn for reading on screens; shipped in the app. */
+    private fun literata(): Font? {
+        val dir = bundledDir ?: return null
+        fun f(style: String) = File(dir, "Literata-$style.ttf").takeIf { it.canRead() }?.path
+        val regular = f("Regular") ?: return null
+        return Font(LITERATA, "Literata", faces = listOf(regular, f("Bold"), f("Italic"), f("BoldItalic")))
+    }
 
     private fun system(): List<Font> = listOfNotNull(
         systemFont("noto-serif", "Noto Serif", "NotoSerif"),
@@ -51,6 +59,8 @@ class BookFonts(val userDir: File) {
     companion object {
         val EXTENSIONS = setOf("ttf", "otf")
         private const val BOOK = "book"
+        const val LITERATA = "literata"
+        val BUNDLED = listOf("Literata-Regular.ttf", "Literata-Bold.ttf", "Literata-Italic.ttf", "Literata-BoldItalic.ttf")
 
         val builtIn = listOf(
             Font(BOOK, "Как в книге"),

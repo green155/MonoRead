@@ -98,7 +98,7 @@ import com.inkreader.sync.GoogleDrive
 
 private val ANY_FILE = arrayOf("*/*") // filtered by extension; many book types have no reliable MIME
 
-private enum class Sort(val label: String) { TITLE("Название"), AUTHOR("Автор"), ADDED("Новые") }
+private enum class Sort(val label: String) { TITLE("Название"), AUTHOR("Автор"), SERIES("Серии"), ADDED("Новые") }
 
 @Composable
 fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String) -> Unit) {
@@ -296,12 +296,12 @@ private fun LibraryTab(
     }
     OutlinedTextField(
         query, { query = it }, singleLine = true,
-        placeholder = { Text("Название или автор") },
+        placeholder = { Text("Название, автор, серия") },
         leadingIcon = { Icon(Icons.Filled.Search, null) },
         trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Очистить") } },
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
     )
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Sort.entries.forEach { s ->
             FilterChip(selected = sort == s, onClick = { sort = s }, label = { Text(s.label, maxLines = 1) })
         }
@@ -331,20 +331,36 @@ private fun LibraryTab(
                     else -> b.status.name == shelf
                 }
             }
-            .filter { q.isEmpty() || it.title.lowercase().contains(q) || it.author.orEmpty().lowercase().contains(q) }
+            .filter { q.isEmpty() || it.title.lowercase().contains(q) || it.author.orEmpty().lowercase().contains(q) || it.series.lowercase().contains(q) }
             .let { list ->
                 when (sort) {
                     Sort.TITLE -> list.sortedBy { it.title.lowercase() }
-                    Sort.AUTHOR -> list.sortedWith(compareBy({ it.author.isNullOrBlank() }, { lastName(it.author).lowercase() }, { it.title.lowercase() }))
+                    // Within an author, a series stays together and in order.
+                    Sort.AUTHOR -> list.sortedWith(compareBy({ it.author.isNullOrBlank() }, { lastName(it.author).lowercase() },
+                        { it.series.isEmpty() }, { it.series.lowercase() }, { it.seriesNo }, { it.title.lowercase() }))
+                    Sort.SERIES -> list.sortedWith(compareBy({ it.series.isEmpty() }, { it.series.lowercase() }, { it.seriesNo }, { it.title.lowercase() }))
                     Sort.ADDED -> list.sortedByDescending { it.added }
                 }
             }
     }
     if (books.isEmpty()) Text("Ничего не найдено", Modifier.padding(top = 12.dp))
+    if (sort == Sort.SERIES && books.isNotEmpty() && books.none { it.series.isNotEmpty() })
+        Text("В книгах не указаны серии. Их берут из FB2 и EPUB (поле серии, как в Calibre).",
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))
     PagedList(6.dp, Modifier.padding(top = 4.dp)) {
-        items(books, key = { it.uri }) { book ->
-            if (settings.covers) BookRow(book, 60.dp, onLongClick = { onLongClick(book) }) { onOpen(book.uri) }
-            else BookLine(book, onLongClick = { onLongClick(book) }) { onOpen(book.uri) }
+        books.forEachIndexed { i, book ->
+            // Series view: a heading where a series begins (and one for books outside any series).
+            if (sort == Sort.SERIES && (i == 0 || books[i - 1].series != book.series)) {
+                item(key = "h:" + book.series) {
+                    val n = books.count { it.series == book.series }
+                    Text(if (book.series.isEmpty()) "Без серии" else "${book.series} · $n",
+                        style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                }
+            }
+            item(key = book.uri) {
+                if (settings.covers) BookRow(book, 60.dp, onLongClick = { onLongClick(book) }) { onOpen(book.uri) }
+                else BookLine(book, onLongClick = { onLongClick(book) }) { onOpen(book.uri) }
+            }
         }
     }
 }
@@ -462,7 +478,8 @@ private fun BookLine(book: RecentBook, onLongClick: () -> Unit, onClick: () -> U
             com.inkreader.settings.Shelf.READING -> "$pct%"
             else -> book.status.label
         }
-        Text(listOfNotNull(book.author, status).joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+        val series = book.series.takeIf { it.isNotEmpty() }?.let { com.inkreader.engine.BookSeries.label(it, book.seriesNo) }
+        Text(listOfNotNull(book.author, series, status).joinToString(" · "), style = MaterialTheme.typography.bodySmall,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         HorizontalDivider(Modifier.padding(top = 6.dp))
     }
@@ -500,6 +517,8 @@ private fun BookRow(book: RecentBook, coverHeight: Dp, onLongClick: () -> Unit, 
                 book.author?.let {
                     Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (book.series.isNotEmpty()) Text(com.inkreader.engine.BookSeries.label(book.series, book.seriesNo),
+                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val pct = (book.progress * 100).toInt()
                 val status = when (book.status) {
                     com.inkreader.settings.Shelf.READING -> "Прочитано $pct%"
