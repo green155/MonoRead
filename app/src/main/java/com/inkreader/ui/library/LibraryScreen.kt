@@ -138,6 +138,29 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
         scope.launch { repo.addFolder(tree.toString()); scanner.refresh() }
     }
 
+    var browse by remember { mutableStateOf<BrowseMode?>(null) }
+    browse?.let { mode ->
+        FileBrowser(
+            mode,
+            onCancel = { browse = null },
+            onSystemPicker = { browse = null; if (mode == BrowseMode.OPEN) openOne.launch(ANY_FILE) else addMany.launch(ANY_FILE) },
+            onOpen = { f ->
+                browse = null
+                val uri = Uri.fromFile(f).toString()
+                scope.launch { repo.touchBookIfNew(uri, f.name); scanner.refresh() }
+                onOpen(uri)
+            },
+            onAdd = { files, folder ->
+                browse = null
+                scope.launch {
+                    if (folder != null) repo.addFolder(Uri.fromFile(folder).toString())
+                    else repo.addBooks(files.map { Uri.fromFile(it).toString() to it.name })
+                    scanner.refresh()
+                }
+            },
+        )
+    }
+
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -160,12 +183,12 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), drawStopIndicator = {},
                 )
             }
-            if (tab == 0) RecentTab(settings, onOpen, onOpenFile = { openOne.launch(ANY_FILE) }, onLongClick = { toRemove = it to true })
+            if (tab == 0) RecentTab(settings, onOpen, onOpenFile = { browse = BrowseMode.OPEN }, onLongClick = { toRemove = it to true })
             else if (tab == 2) NotesTab(settings, onOpen)
             else LibraryTab(
                 settings, repo,
                 onOpen = onOpen,
-                onAddFiles = { addMany.launch(ANY_FILE) },
+                onAddFiles = { browse = BrowseMode.ADD },
                 onAddFolder = { addFolder.launch(null) },
                 onRefresh = { scanner.refresh() },
                 onLongClick = { toRemove = it to false },
@@ -281,13 +304,12 @@ private fun LibraryTab(
     var query by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf(Sort.TITLE) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedButton(onClick = onAddFiles, modifier = Modifier.weight(1f)) { Text("+ Файлы", maxLines = 1) }
-        OutlinedButton(onClick = onAddFolder, modifier = Modifier.weight(1f)) { Text("+ Папка", maxLines = 1) }
+        OutlinedButton(onClick = onAddFiles, modifier = Modifier.weight(1f)) { Text("+ Книги или папка", maxLines = 1) }
         if (settings.folders.isNotEmpty()) IconButton(onClick = onRefresh) { Icon(Icons.Filled.Refresh, "Обновить папки") }
     }
     if (settings.library.isEmpty()) {
         Text(
-            "Библиотека пуста. «+ Файлы» добавляет сразу много книг, «+ Папка» — все книги из папки " +
+            "Библиотека пуста. «+ Книги или папка»: отметьте файлы или нажмите «Вся папка» — все книги из папки " +
                 "(например Documents/Books), новые файлы из неё появятся сами.\n\nФорматы: EPUB, FB2, FB2.ZIP, MOBI, AZW3, PDF, " +
                 "DjVu, XPS, DOCX, ODT, RTF, TXT, HTML, Markdown, CBZ, CBR, CB7.",
             modifier = Modifier.padding(top = 16.dp),
@@ -540,6 +562,8 @@ private fun BookRow(book: RecentBook, coverHeight: Dp, onLongClick: () -> Unit, 
 
 /** "primary:Documents/Books" -> "Documents/Books". */
 private fun folderName(tree: String): String = runCatching {
+    if (tree.startsWith("file:")) return Uri.parse(tree).path.orEmpty()
+        .removePrefix(android.os.Environment.getExternalStorageDirectory().path).trim('/').ifBlank { "Память устройства" }
     DocumentsContract.getTreeDocumentId(Uri.parse(tree)).substringAfter(':').ifBlank { "Память устройства" }
 }.getOrDefault(tree)
 
@@ -601,7 +625,7 @@ private fun SettingsDialog(settings: Settings, repo: SettingsRepository, onDismi
                 SyncSection(settings, repo)
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 Text("Папки библиотеки", style = MaterialTheme.typography.titleSmall)
-                if (settings.folders.isEmpty()) Text("Нет. Добавить: «+ Папка» в разделе «Библиотека».", style = MaterialTheme.typography.bodySmall)
+                if (settings.folders.isEmpty()) Text("Нет. Добавить: «+ Книги или папка» → «Вся папка».", style = MaterialTheme.typography.bodySmall)
                 settings.folders.forEach { tree ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(folderName(tree), modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -921,7 +945,7 @@ private fun NotesTab(settings: Settings, onOpen: (String) -> Unit) {
  * long smear of partial updates from dragging). On colour screens it is a plain list.
  */
 @Composable
-private fun PagedList(spacing: Dp, modifier: Modifier, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+internal fun PagedList(spacing: Dp, modifier: Modifier, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     val state = androidx.compose.foundation.lazy.rememberLazyListState()
     val eink = LocalDisplayProfile.current == DisplayProfile.EINK
     val scope = rememberCoroutineScope()

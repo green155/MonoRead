@@ -89,6 +89,21 @@ class LibraryScanner(private val context: Context, private val repo: SettingsRep
         input.buffered().use { com.inkreader.engine.BookSeries.read(format, it) }
     }.getOrNull()
 
+    /** A folder chosen in the app's own browser (with "all files" access). */
+    private fun listFiles(root: java.io.File): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        fun walk(dir: java.io.File, depth: Int) {
+            if (depth > 8 || out.size >= 5000) return
+            for (f in dir.listFiles().orEmpty()) {
+                if (f.name.startsWith(".")) continue
+                if (f.isDirectory) walk(f, depth + 1)
+                else if (BookFormat.fromName(f.name)?.let { it !in NOT_BOOKS } == true) out += Uri.fromFile(f).toString() to f.name
+            }
+        }
+        walk(root, 0)
+        return out
+    }
+
     private companion object {
         /** Openable, but in a folder these are photos and archives, not books. */
         val NOT_BOOKS = setOf(BookFormat.IMAGE, BookFormat.ZIP, BookFormat.SVG)
@@ -96,6 +111,7 @@ class LibraryScanner(private val context: Context, private val repo: SettingsRep
 
     /** Every supported book in a document tree, recursively (depth and count capped). */
     private fun listBooks(tree: Uri): List<Pair<String, String>> {
+        if (tree.scheme == "file") return listFiles(java.io.File(tree.path ?: return emptyList()))
         val out = mutableListOf<Pair<String, String>>()
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         fun walk(docId: String, depth: Int) {
