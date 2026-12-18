@@ -318,9 +318,19 @@ class SettingsRepository(private val context: Context) {
     }
 
     /** Puts a removed book back as it was (undo). */
-    suspend fun restoreBook(book: RecentBook) = context.dataStore.edit { p ->
-        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).filter { it.uri != book.uri } + book)
-        p[K.ignored]?.let { ig -> p[K.ignored] = ig - book.uri }
+    suspend fun restoreBook(book: RecentBook) = restoreBooks(listOf(book))
+
+    suspend fun restoreBooks(books: List<RecentBook>) = context.dataStore.edit { p ->
+        val uris = books.mapTo(HashSet()) { it.uri }
+        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).filter { it.uri !in uris } + books)
+        p[K.ignored]?.let { ig -> p[K.ignored] = ig - uris }
+    }
+
+    /** Removes several books at once (files untouched); folder rescans don't bring them back. */
+    suspend fun removeBooks(uris: Collection<String>) = context.dataStore.edit { p ->
+        val set = uris.toHashSet()
+        p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).filter { it.uri !in set })
+        p[K.ignored] = p[K.ignored].orEmpty() + set
     }
 
     /** Stores the reading position and marks the book as just opened. */

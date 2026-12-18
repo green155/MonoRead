@@ -13,6 +13,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.Button
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -139,6 +140,7 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
     }
 
     var browse by remember { mutableStateOf<BrowseMode?>(null) }
+    var bulk by remember { mutableStateOf<List<RecentBook>?>(null) }
     browse?.let { mode ->
         FileBrowser(
             mode,
@@ -192,11 +194,23 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
                 onAddFolder = { addFolder.launch(null) },
                 onRefresh = { scanner.refresh() },
                 onLongClick = { toRemove = it to false },
+                onRemoveMany = { bulk = it },
             )
         }
     }
 
     if (showSettings) SettingsDialog(settings, repo) { showSettings = false }
+    bulk?.let { chosen ->
+        BulkRemoveDialog(chosen.size, onDismiss = { bulk = null }) { withNotes, withFile ->
+            bulk = null
+            // The same book in other folders (hidden as a duplicate) goes too.
+            val fps = chosen.mapNotNull { it.fp }.toSet()
+            val all = (chosen + settings.library.filter { it.fp != null && it.fp in fps }).distinctBy { it.uri }
+            removed?.let { finishRemoval(context, it) }
+            scope.launch { repo.removeBooks(all.map { it.uri }) }
+            removed = Removal(all, withNotes, withFile)
+        }
+    }
     toRemove?.let { (book, fromRecent) ->
         BookActionsDialog(
             book, fromRecent, settings.collections,
@@ -206,8 +220,9 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
             onReview = { reviewFor = book; toRemove = null },
         ) { withNotes, withFile ->
             toRemove = null
+            removed?.let { finishRemoval(context, it) }
             scope.launch { repo.removeBook(book.uri) }
-            removed = Removal(book, withNotes, withFile)
+            removed = Removal(listOf(book), withNotes, withFile)
         }
     }
     reviewFor?.let { b ->
@@ -222,39 +237,62 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
     // The removal is done for good only once the "Вернуть" bar has gone.
     removed?.let { rm ->
         LaunchedEffect(rm) {
-            delay(UNDO_MS)
+            delay(if (rm.books.size > 1) UNDO_MANY_MS else UNDO_MS)
             removed = null
             finishRemoval(context, rm)
         }
-        UndoBar(rm.book.title, onUndo = {
+        UndoBar(if (rm.books.size == 1) rm.books[0].title else booksCount(rm.books.size), onUndo = {
             removed = null
-            scope.launch { repo.restoreBook(rm.book) }
+            scope.launch { repo.restoreBooks(rm.books) }
         })
     }
 }
 
 private const val UNDO_MS = 6000L
+private const val UNDO_MANY_MS = 12000L
 
-private data class Removal(val book: RecentBook, val withNotes: Boolean, val withFile: Boolean)
+private data class Removal(val books: List<RecentBook>, val withNotes: Boolean, val withFile: Boolean)
+
+/** "1 книга", "3 книги", "12 книг". */
+internal fun booksCount(n: Int): String {
+    val word = when {
+        n % 100 in 11..14 -> "книг"
+        n % 10 == 1 -> "книга"
+        n % 10 in 2..4 -> "книги"
+        else -> "книг"
+    }
+    return "$n $word"
+}
 
 /** After the undo time: the cover, the notes (if asked), the read permission, the file (if asked). */
 private fun finishRemoval(context: android.content.Context, rm: Removal) {
-    val uri = rm.book.uri
     kotlin.concurrent.thread {
+        var failed = 0
+        for (book in rm.books) if (!finishOne(context, book.uri, rm)) failed++
+        if (failed > 0) android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(context,
+                if (rm.books.size == 1) "Файл удалить не удалось: приложение-источник не разрешает"
+                else "Не удалось удалить файлов: $failed", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+}
+
+/** Returns false if the file was to be deleted and couldn't be. */
+private fun finishOne(context: android.content.Context, uri: String, rm: Removal): Boolean {
+    run {
         Covers.delete(context, uri)
         if (rm.withNotes || rm.withFile) AnnotationStore(context, uri).delete()
         val u = Uri.parse(uri)
+        var ok = true
         if (rm.withFile) {
-            val ok = if (com.inkreader.engine.BookAccess.isOwnCopy(context, u)) java.io.File(u.path!!).delete()
+            ok = if (u.scheme == "file") java.io.File(u.path!!).delete()
                 else runCatching { DocumentsContract.deleteDocument(context.contentResolver, u) }.getOrDefault(false)
-            if (!ok) android.os.Handler(android.os.Looper.getMainLooper()).post {
-                android.widget.Toast.makeText(context, "Файл удалить не удалось: приложение-источник не разрешает", android.widget.Toast.LENGTH_LONG).show()
-            }
         }
         // Keep the read permission while notes are kept (the book can come back), and for folder books.
         if ((rm.withNotes || rm.withFile) && u.scheme == "content" && !DocumentsContract.isTreeUri(u)) runCatching {
             context.contentResolver.releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        return ok
     }
 }
 
@@ -299,9 +337,13 @@ private fun LibraryTab(
     onAddFolder: () -> Unit,
     onRefresh: () -> Unit,
     onLongClick: (RecentBook) -> Unit,
+    onRemoveMany: (List<RecentBook>) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
+    // Selection mode: taps tick books, then remove them together.
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(setOf<String>()) }
     var sort by rememberSaveable { mutableStateOf(Sort.TITLE) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         OutlinedButton(onClick = onAddFiles, modifier = Modifier.weight(1f)) { Text("+ Книги или папка", maxLines = 1) }
@@ -342,6 +384,8 @@ private fun LibraryTab(
         }
         FilterChip(selected = !settings.covers, onClick = { scope.launch { repo.setCovers(!settings.covers) } },
             label = { Text("Списком", maxLines = 1) })
+        FilterChip(selected = selecting, onClick = { selecting = !selecting; selected = emptySet() },
+            label = { Text("Выбрать", maxLines = 1) })
     }
     val books = remember(settings.library, query, sort, shelf) {
         val q = query.trim().lowercase()
@@ -366,6 +410,19 @@ private fun LibraryTab(
             }
     }
     if (books.isEmpty()) Text("Ничего не найдено", Modifier.padding(top = 12.dp))
+    if (selecting) {
+        val visible = books.mapTo(HashSet()) { it.uri }
+        val chosen = selected intersect visible
+        Text("Выбрано: ${chosen.size} из ${books.size}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = { selected = if (chosen.size == visible.size) emptySet() else visible }, modifier = Modifier.weight(1f)) {
+                Text(if (chosen.size == visible.size && visible.isNotEmpty()) "Снять все" else "Все", maxLines = 1)
+            }
+            Button(onClick = { onRemoveMany(books.filter { it.uri in chosen }); selecting = false; selected = emptySet() },
+                enabled = chosen.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("Удалить…", maxLines = 1) }
+            OutlinedButton(onClick = { selecting = false; selected = emptySet() }, modifier = Modifier.weight(1f)) { Text("Готово", maxLines = 1) }
+        }
+    }
     if (sort == Sort.SERIES && books.isNotEmpty() && books.none { it.series.isNotEmpty() })
         Text("В книгах не указаны серии. Их берут из FB2 и EPUB (поле серии, как в Calibre).",
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))
@@ -380,8 +437,18 @@ private fun LibraryTab(
                 }
             }
             item(key = book.uri) {
-                if (settings.covers) BookRow(book, 60.dp, onLongClick = { onLongClick(book) }) { onOpen(book.uri) }
-                else BookLine(book, onLongClick = { onLongClick(book) }) { onOpen(book.uri) }
+                val tap = {
+                    if (selecting) selected = if (book.uri in selected) selected - book.uri else selected + book.uri
+                    else onOpen(book.uri)
+                }
+                val long = { if (!selecting) onLongClick(book) else tap() }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (selecting) Checkbox(checked = book.uri in selected, onCheckedChange = { tap() })
+                    Box(Modifier.weight(1f)) {
+                        if (settings.covers) BookRow(book, 60.dp, onLongClick = long, onClick = tap)
+                        else BookLine(book, onLongClick = long, onClick = tap)
+                    }
+                }
             }
         }
     }
@@ -487,6 +554,34 @@ private fun BookActionsDialog(
         },
         confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text(if (confirmRemove) "Отмена" else "Готово") } },
+    )
+}
+
+/** Removing the ticked books: notes and files optional, undo afterwards. */
+@Composable
+private fun BulkRemoveDialog(count: Int, onDismiss: () -> Unit, onRemove: (withNotes: Boolean, withFile: Boolean) -> Unit) {
+    var withNotes by remember { mutableStateOf(false) }
+    var withFile by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Удалить ${booksCount(count)} из библиотеки?") },
+        text = {
+            Column {
+                Text("Пока внизу видна кнопка «Вернуть», это можно отменить. Книги из папок библиотеки при обновлении не вернутся.")
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp).toggleable(withNotes) { withNotes = it }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = withNotes || withFile, onCheckedChange = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("И закладки с заметками")
+                }
+                Row(Modifier.fillMaxWidth().toggleable(withFile) { withFile = it }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = withFile, onCheckedChange = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("И сами файлы с устройства")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onRemove(withNotes || withFile, withFile) }) { Text("Удалить") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
     )
 }
 
