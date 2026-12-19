@@ -440,7 +440,14 @@ class SettingsRepository(private val context: Context) {
         p[K.recent] = encodeRecent(decodeRecent(p[K.recent]).map { if (it.uri == uri) it.copy(opened = 0) else it })
     }
 
-    suspend fun addFolder(tree: String) = context.dataStore.edit { it[K.folders] = it[K.folders].orEmpty() + tree }
+    /**
+     * Adds a library folder. Chosen by hand, so books from it removed earlier are welcome again
+     * (otherwise re-adding a folder after clearing the library would bring nothing).
+     */
+    suspend fun addFolder(tree: String) = context.dataStore.edit { p ->
+        p[K.folders] = p[K.folders].orEmpty() + tree
+        p[K.ignored]?.let { ig -> p[K.ignored] = ig.filterNot { isInFolder(it, tree) }.toSet() }
+    }
 
     suspend fun removeFolder(tree: String) = context.dataStore.edit { it[K.folders] = it[K.folders].orEmpty() - tree }
 
@@ -512,6 +519,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     private companion object {
+
         /** "Theroux, Paul - Kowloon Tong.fb2.zip" -> "Theroux, Paul - Kowloon Tong". */
         fun titleFromFileName(name: String): String {
             val lower = name.lowercase()
@@ -521,3 +529,8 @@ class SettingsRepository(private val context: Context) {
         }
     }
 }
+
+/** A book uri inside a library folder: a plain path below it, or a document of that tree. */
+internal fun isInFolder(uri: String, tree: String): Boolean =
+    if (tree.startsWith("file:")) uri.startsWith(tree.trimEnd('/') + "/")
+    else uri.startsWith(tree.trimEnd('/') + "/document/")
