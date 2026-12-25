@@ -1,7 +1,9 @@
 package com.inkreader
 
+import android.app.UiModeManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
@@ -11,7 +13,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,7 +23,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.inkreader.display.DisplayDetector
+import com.inkreader.display.DisplayProfile
 import com.inkreader.display.EinkController
+import com.inkreader.settings.PageTheme
+import com.inkreader.settings.TextSettings
+import com.inkreader.ui.reader.PageColors
 import com.inkreader.ui.library.LibraryScreen
 import com.inkreader.ui.reader.PageCommand
 import com.inkreader.ui.reader.PageKeys
@@ -46,7 +54,12 @@ class MainActivity : ComponentActivity() {
             var openBook by rememberSaveable { mutableStateOf<String?>(null) }
             openedFromIntent.value?.let { openBook = it; openedFromIntent.value = null }
 
-            AppTheme(profile, eink) {
+            // One theme for the whole app: the page's night choice also covers menus and the library.
+            val text = s.text[profile] ?: TextSettings.default(profile)
+            val night = profile == DisplayProfile.COLOR && PageColors.isNight(text.theme)
+            if (profile == DisplayProfile.COLOR) LaunchedEffect(night, text.theme) { applyNight(night, text.theme) }
+
+            AppTheme(profile, eink, if (night) PageColors.inkOf(text.nightTone) else null) {
                 val book = openBook
                 if (book == null) {
                     LibraryScreen(settings = s, repo = repo, onOpen = { openBook = it })
@@ -62,6 +75,22 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** System bars and the window itself follow the app's theme, not the phone's. */
+    private fun applyNight(night: Boolean, theme: PageTheme) {
+        val clear = android.graphics.Color.TRANSPARENT
+        val style = if (night) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, clear)
+        enableEdgeToEdge(style, style)
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(
+            if (night) android.graphics.Color.BLACK else android.graphics.Color.WHITE))
+        // Remembered by Android for the next start, so the launch screen is black too.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) getSystemService(UiModeManager::class.java)
+            ?.setApplicationNightMode(when (theme) {
+                PageTheme.AUTO -> UiModeManager.MODE_NIGHT_AUTO
+                PageTheme.NIGHT -> UiModeManager.MODE_NIGHT_YES
+                else -> UiModeManager.MODE_NIGHT_NO
+            })
     }
 
     // Sync when the app comes up (take the other device's progress) and when it goes away

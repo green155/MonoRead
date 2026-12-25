@@ -30,6 +30,7 @@ class ImageArchiveDocument(
     }
 
     override val isReflowable = false
+    override val isPictures = true
     override val pageCount: Int get() = source.names.size
 
     @Synchronized

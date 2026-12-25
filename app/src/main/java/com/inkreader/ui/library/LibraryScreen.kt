@@ -604,6 +604,7 @@ private fun BookLine(book: RecentBook, onLongClick: () -> Unit, onClick: () -> U
 
 @Composable
 private fun BookRow(book: RecentBook, coverHeight: Dp, onLongClick: () -> Unit, onClick: () -> Unit) {
+    val night = com.inkreader.ui.theme.LocalNight.current
     val eink = LocalDisplayProfile.current == DisplayProfile.EINK
     val context = LocalContext.current
     // Keyed by "scanned" too: the cover appears when the background scan has made it.
@@ -620,13 +621,15 @@ private fun BookRow(book: RecentBook, coverHeight: Dp, onLongClick: () -> Unit, 
             Box(
                 Modifier.size(width = coverHeight * 2 / 3, height = coverHeight)
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    .background(Color.White),
+                    .background(if (night) MaterialTheme.colorScheme.surfaceVariant else Color.White),
                 contentAlignment = Alignment.Center,
             ) {
                 val c = cover
-                if (c != null) Image(c.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                if (c != null) Image(c.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                    // White covers glare on a black screen.
+                    colorFilter = if (night) androidx.compose.ui.graphics.ColorFilter.tint(Color(0xFFA0A0A0), androidx.compose.ui.graphics.BlendMode.Modulate) else null)
                 else Text(BookFormat.fromName(book.uri.substringAfterLast("%2F"))?.label ?: "📖",
-                    style = MaterialTheme.typography.labelSmall, color = Color.Black)
+                    style = MaterialTheme.typography.labelSmall, color = if (night) MaterialTheme.colorScheme.onSurface else Color.Black)
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -689,6 +692,11 @@ private fun SettingsDialog(settings: Settings, repo: SettingsRepository, onDismi
                         Spacer(Modifier.width(8.dp))
                         Text(label)
                     }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                val profile = LocalDisplayProfile.current
+                com.inkreader.ui.reader.ThemeRow(settings.text[profile] ?: com.inkreader.settings.TextSettings.default(profile), profile, compact = true) { t ->
+                    scope.launch { repo.setText(profile, t) }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 12.dp))
                 Text("Переводить на", style = MaterialTheme.typography.titleSmall)

@@ -59,6 +59,12 @@ interface Document : Closeable {
      */
     fun select(index: Int, width: Int, height: Int, x0: Float, y0: Float, x1: Float, y1: Float): TextSelection? = null
 
+    /** Pages are pictures themselves (comics, photos): never recoloured for the night. */
+    val isPictures: Boolean get() = false
+
+    /** Where pictures are on page [index] rendered at [width] x [height]. */
+    fun pictures(index: Int, width: Int, height: Int): List<TextRect> = emptyList()
+
     /** Links of page [index] rendered at [width] x [height]. */
     fun links(index: Int, width: Int, height: Int): List<PageLink> = emptyList()
 

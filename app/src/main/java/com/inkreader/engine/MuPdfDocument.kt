@@ -9,6 +9,9 @@ import com.artifex.mupdf.fitz.Link
 import com.artifex.mupdf.fitz.Quad
 import com.artifex.mupdf.fitz.Rect
 import com.artifex.mupdf.fitz.StructuredText
+import com.artifex.mupdf.fitz.StructuredTextWalker
+import com.artifex.mupdf.fitz.Font
+import com.artifex.mupdf.fitz.Image
 import com.artifex.mupdf.fitz.SeekableInputStream
 import com.artifex.mupdf.fitz.android.AndroidDrawDevice
 import com.artifex.mupdf.fitz.Document as FitzDocument
@@ -155,6 +158,32 @@ class MuPdfDocument private constructor(
                 else TextSelection(text.replace(Regex("\\s+"), " "), quads.map { it.box(m) })
             } finally { st.destroy() }
         }
+
+    override val isPictures: Boolean = format == BookFormat.CBZ || format == BookFormat.IMAGE
+
+    @Synchronized
+    override fun pictures(index: Int, width: Int, height: Int): List<TextRect> = withPage(index) { page ->
+        val m = matrix(index, page, width, height).first
+        val out = mutableListOf<TextRect>()
+        val st = page.toStructuredText("preserve-images")
+        try {
+            st.walk(object : StructuredTextWalker {
+                override fun onImageBlock(bbox: Rect, transform: Matrix, image: Image) {
+                    val r = Rect(bbox).transform(m)
+                    out += TextRect(r.x0, r.y0, r.x1, r.y1)
+                }
+                override fun beginTextBlock(bbox: Rect, flags: Int) {}
+                override fun endTextBlock() {}
+                override fun beginLine(bbox: Rect, wmode: Int, dir: Point) {}
+                override fun endLine() {}
+                override fun onChar(c: Int, origin: Point, font: Font, size: Float, q: Quad, argb: Int, flags: Int, bidi: Int) {}
+                override fun beginStruct(standard: String?, raw: String?, index: Int) {}
+                override fun endStruct() {}
+                override fun onVector(bbox: Rect, info: StructuredTextWalker.VectorInfo, argb: Int) {}
+            })
+        } finally { st.destroy() }
+        out
+    }
 
     @Synchronized
     override fun links(index: Int, width: Int, height: Int): List<PageLink> = withPage(index) { page ->

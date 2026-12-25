@@ -68,6 +68,9 @@ data class Settings(
 /** Page colours. AUTO follows the phone's dark theme. SEPIA is offered on colour screens only. */
 enum class PageTheme { AUTO, DAY, NIGHT, SEPIA }
 
+/** Text colour of the night theme on colour screens; the background is always pure black. */
+enum class NightTone { GREY, WARM, AMBER }
+
 /**
  * [lineSpacing]: line height in ems; [font]: a [com.inkreader.engine.BookFonts] id ("book" keeps
  * the book's own fonts); [justify]: paragraphs justified, or aligned left.
@@ -87,6 +90,7 @@ data class TextSettings(
     val hyphens: Boolean = true,
     /** PDF and other fixed pages: white margins cut off, the text drawn larger. */
     val crop: Boolean = false,
+    val nightTone: NightTone = NightTone.GREY,
 ) {
     companion object {
         const val MAX_DARKNESS = 3
@@ -149,7 +153,7 @@ data class RecentBook(
 
 /** A saved look: everything in [text] but the page theme and cropping, which stay as they are. */
 data class Preset(val name: String, val text: TextSettings) {
-    fun applyTo(t: TextSettings) = this.text.copy(theme = t.theme, crop = t.crop)
+    fun applyTo(t: TextSettings) = this.text.copy(theme = t.theme, crop = t.crop, nightTone = t.nightTone)
 
     companion object {
         fun encode(list: List<Preset>): String = org.json.JSONArray().apply {
@@ -192,6 +196,7 @@ class SettingsRepository(private val context: Context) {
         val syncAccount = stringPreferencesKey("sync_account")
         fun fontSize(p: DisplayProfile) = floatPreferencesKey("font_size_${p.name}")
         fun margin(p: DisplayProfile) = intPreferencesKey("margin_${p.name}")
+        fun nightTone(p: DisplayProfile) = stringPreferencesKey("night_tone_${p.name}")
         fun theme(p: DisplayProfile) = stringPreferencesKey("theme_${p.name}")
         fun lineSpacing(p: DisplayProfile) = floatPreferencesKey("line_spacing_${p.name}")
         fun font(p: DisplayProfile) = stringPreferencesKey("font_${p.name}")
@@ -238,6 +243,7 @@ class SettingsRepository(private val context: Context) {
                     p[K.indent(prof)] ?: d.indent,
                     p[K.hyphens(prof)] ?: d.hyphens,
                     p[K.crop(prof)] ?: d.crop,
+                    p[K.nightTone(prof)]?.let { runCatching { NightTone.valueOf(it) }.getOrNull() } ?: d.nightTone,
                 )
             },
         )
@@ -263,6 +269,7 @@ class SettingsRepository(private val context: Context) {
         it[K.indent(profile)] = t.indent
         it[K.hyphens(profile)] = t.hyphens
         it[K.crop(profile)] = t.crop
+        it[K.nightTone(profile)] = t.nightTone.name
     }
 
     suspend fun setTapZones(zones: String) = context.dataStore.edit { if (TapZones.valid(zones)) it[K.tapZones] = zones }

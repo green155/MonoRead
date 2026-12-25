@@ -104,6 +104,7 @@ import androidx.compose.foundation.layout.height
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.inkreader.settings.NightTone
 import com.inkreader.settings.PageTheme
 import com.inkreader.ui.library.Covers
 import java.text.DateFormat
@@ -168,7 +169,7 @@ fun ReaderScreen(
     // Saved position is read once, when the book is opened.
     val saved = remember(uri) { settings.library.firstOrNull { it.uri == uri.toString() } }
     val profile = LocalDisplayProfile.current
-    val colors = PageColors.of((settings.text[profile] ?: TextSettings.default(profile)).theme, profile)
+    val colors = (settings.text[profile] ?: TextSettings.default(profile)).let { PageColors.of(it.theme, profile, it.nightTone) }
 
     Surface(Modifier.fillMaxSize(), color = colors.background, contentColor = colors.ink) {
         when (val r = doc) {
@@ -520,6 +521,18 @@ private fun Reader(
         suspend fun bitmapFor(i: Int): Bitmap =
             cache.get(i) ?: withContext(Dispatchers.Default) { Darken.apply(doc.render(i, wPx, hPx), darkness) }.also { cache.put(i, it) }
 
+        // Night on a phone: photos and covers keep their colours, drawings on white turn black with the page.
+        val pictures = remember(cache) { java.util.concurrent.ConcurrentHashMap<Int, List<TextRect>>() }
+        suspend fun picturesFor(i: Int, bmp: Bitmap): List<TextRect> = pictures[i] ?: withContext(Dispatchers.Default) {
+            if (doc.isPictures) listOf(TextRect(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat()))
+            else runCatching { com.inkreader.engine.NightPictures.keep(bmp, doc.pictures(i, wPx, hPx), !doc.isReflowable) }.getOrDefault(emptyList())
+        }.also { pictures[i] = it }
+        suspend fun pageFor(i: Int, night: Boolean): Pair<Bitmap, List<TextRect>> {
+            val bmp = bitmapFor(i)
+            return bmp to if (night) picturesFor(i, bmp) else emptyList()
+        }
+        val keepPictures = colors.dark && profile == DisplayProfile.COLOR
+
         // Screen kept on for a while after each page turn (the phone's own timeout is often too short to read a page).
         val awake = settings.awake[profile] ?: Settings.defaultAwake(profile)
         val window = (context as? android.app.Activity)?.window
@@ -535,7 +548,7 @@ private fun Reader(
         DisposableEffect(window) { onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) } }
         LaunchedEffect(page, renderVersion) {
             if (!ready) return@LaunchedEffect
-            for (n in listOf(page + 1, page - 1)) if (n in 0 until pageCount && cache.get(n) == null) runCatching { bitmapFor(n) }
+            for (n in listOf(page + 1, page - 1)) if (n in 0 until pageCount && cache.get(n) == null) runCatching { pageFor(n, keepPictures) }
         }
 
         // Highlights and search hits of the current page. Highlights are found by their text.
@@ -690,11 +703,11 @@ private fun Reader(
                         ) { (p, _) ->
                             Box(Modifier.fillMaxSize().background(colors.background)) {
                                 PageImage(p, renderVersion, colors, profile,
-                                    if (p == page) pageOverlays else emptyList(), if (p == page) selection else null, ::bitmapFor)
+                                    if (p == page) pageOverlays else emptyList(), if (p == page) selection else null) { pageFor(it, keepPictures) }
                             }
                         }
                     } else {
-                        PageImage(page, renderVersion, colors, profile, pageOverlays, selection, ::bitmapFor)
+                        PageImage(page, renderVersion, colors, profile, pageOverlays, selection) { pageFor(it, keepPictures) }
                     }
                     if (bookmarkHere != null) Icon(
                         BookIcons.Bookmark, "Закладка",
@@ -915,15 +928,30 @@ private fun PageImage(
     profile: DisplayProfile,
     overlays: List<Overlay>,
     selection: TextSelection?,
-    load: suspend (Int) -> Bitmap,
+    /** The page and the pictures on it that are not recoloured. */
+    load: suspend (Int) -> Pair<Bitmap, List<TextRect>>,
 ) {
-    val bmp by produceState<Result<Bitmap>?>(null, index, version) { value = runCatching { load(index) } }
+    val bmp by produceState<Result<Pair<Bitmap, List<TextRect>>>?>(null, index, version, colors.dark) { value = runCatching { load(index) } }
     when (val r = bmp) {
         null -> {}
         else -> r.fold(
-            onSuccess = { bitmap ->
+            onSuccess = { (bitmap, pictures) ->
                 Box(Modifier.fillMaxSize()) {
                     Image(bitmap.asImageBitmap(), null, contentScale = ContentScale.Fit, colorFilter = colors.filter, modifier = Modifier.fillMaxSize())
+                    if (colors.dark && pictures.isNotEmpty()) Canvas(Modifier.fillMaxSize()) {
+                        val s = min(size.width / bitmap.width, size.height / bitmap.height)
+                        val ox = (size.width - bitmap.width * s) / 2
+                        val oy = (size.height - bitmap.height * s) / 2
+                        val image = bitmap.asImageBitmap()
+                        for (r in pictures) drawImage(
+                            image,
+                            srcOffset = androidx.compose.ui.unit.IntOffset(r.left.toInt(), r.top.toInt()),
+                            srcSize = IntSize((r.right - r.left).toInt(), (r.bottom - r.top).toInt()),
+                            dstOffset = androidx.compose.ui.unit.IntOffset((ox + r.left * s).roundToInt(), (oy + r.top * s).roundToInt()),
+                            dstSize = IntSize(((r.right - r.left) * s).roundToInt(), ((r.bottom - r.top) * s).roundToInt()),
+                            colorFilter = colors.pictureFilter,
+                        )
+                    }
                     if (overlays.isNotEmpty() || selection != null) Canvas(Modifier.fillMaxSize()) {
                         val s = min(size.width / bitmap.width, size.height / bitmap.height)
                         val ox = (size.width - bitmap.width * s) / 2
@@ -1050,7 +1078,7 @@ private fun ReaderMenu(
                     onValueChangeFinished = { goTo(slider.roundToInt()) },
                     valueRange = 0f..(count - 1).toFloat(),
                 )
-                ThemeRow(text.theme, profile) { onText(text.copy(theme = it)) }
+                ThemeRow(text, profile, onText = onText)
                 Stepper("Чёткость", if (text.darkness == 0) "обычная" else "+${text.darkness}",
                     onMinus = { onText(text.copy(darkness = (text.darkness - 1).coerceAtLeast(0))) },
                     onPlus = { onText(text.copy(darkness = (text.darkness + 1).coerceAtMost(TextSettings.MAX_DARKNESS))) })
@@ -1157,7 +1185,9 @@ private fun PresetRow(
 }
 
 @Composable
-private fun ThemeRow(current: PageTheme, profile: DisplayProfile, onPick: (PageTheme) -> Unit) {
+internal fun ThemeRow(text: TextSettings, profile: DisplayProfile, compact: Boolean = false, onText: (TextSettings) -> Unit) {
+    val current = text.theme
+    val onPick = { t: PageTheme -> onText(text.copy(theme = t)) }
     val options = buildList {
         add(PageTheme.AUTO to "Авто"); add(PageTheme.DAY to "День"); add(PageTheme.NIGHT to "Ночь")
         if (profile == DisplayProfile.COLOR) add(PageTheme.SEPIA to "Сепия")
@@ -1165,13 +1195,28 @@ private fun ThemeRow(current: PageTheme, profile: DisplayProfile, onPick: (PageT
     // Label on its own line, then equal-width chips: four Russian labels don't fit next to a label on a phone.
     Column(Modifier.padding(vertical = 2.dp)) {
         Text("Тема")
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             options.forEach { (t, label) ->
                 FilterChip(
                     selected = current == t, onClick = { onPick(t) },
-                    label = { Text(label, maxLines = 1, softWrap = false, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
-                    modifier = Modifier.weight(1f),
+                    label = { Text(label, maxLines = 1, softWrap = false, modifier = if (compact) Modifier else Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
+                    modifier = if (compact) Modifier else Modifier.weight(1f),
                 )
+            }
+        }
+        // Night on a phone: the colour of the text on black.
+        if (profile == DisplayProfile.COLOR && PageColors.isNight(current)) {
+            androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(NightTone.GREY to "Серый", NightTone.WARM to "Тёплый", NightTone.AMBER to "Янтарный").forEach { (t, label) ->
+                    FilterChip(
+                        selected = text.nightTone == t, onClick = { onText(text.copy(nightTone = t)) },
+                        label = {
+                            Text(label, maxLines = 1, softWrap = false, color = PageColors.inkOf(t),
+                                modifier = if (compact) Modifier else Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                        },
+                        modifier = if (compact) Modifier else Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
