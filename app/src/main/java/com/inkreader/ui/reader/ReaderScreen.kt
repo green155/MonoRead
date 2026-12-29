@@ -203,7 +203,10 @@ private fun OpenFailure(e: Throwable, uri: Uri, settings: Settings, repo: Settin
     ) { picked: Uri? ->
         if (picked != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(picked, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            reopenAt(picked)
+            // The book was in a ZIP: the archive was picked, the book is still inside it.
+            val zip = com.inkreader.engine.ZipBooks
+            val inZip = zip.isEntry(uri) && zip.isZip(DocumentOpener.displayName(context, picked))
+            reopenAt(if (inZip) zip.entryUri(picked, zip.entryName(uri)) else picked)
         }
     }
     Column(Modifier.safeDrawingPadding().padding(24.dp)) {

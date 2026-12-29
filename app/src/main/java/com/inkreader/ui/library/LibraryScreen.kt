@@ -81,6 +81,7 @@ import com.inkreader.display.DisplayMode
 import com.inkreader.display.DisplayProfile
 import com.inkreader.engine.BookFormat
 import com.inkreader.engine.DocumentOpener
+import com.inkreader.engine.ZipBooks
 import com.inkreader.settings.AnnotationStore
 import com.inkreader.settings.RecentBook
 import com.inkreader.settings.Settings
@@ -102,7 +103,7 @@ private val ANY_FILE = arrayOf("*/*") // filtered by extension; many book types 
 private enum class Sort(val label: String) { TITLE("Название"), AUTHOR("Автор"), SERIES("Серии"), ADDED("Новые") }
 
 @Composable
-fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String) -> Unit) {
+fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpenFile: (Uri, String) -> Unit, onOpen: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scanner = remember { (context.applicationContext as InkReaderApp).scanner }
@@ -121,15 +122,13 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
     val openOne = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         persist(uri)
-        val name = DocumentOpener.displayName(context, uri)
-        scope.launch { repo.touchBookIfNew(uri.toString(), name) }
-        onOpen(uri.toString())
+        onOpenFile(uri, DocumentOpener.displayName(context, uri))
     }
     val addMany = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
-            val books = withContext(Dispatchers.IO) { uris.map { persist(it); it.toString() to DocumentOpener.displayName(context, it) } }
-            repo.addBooks(books)
+            val files = withContext(Dispatchers.IO) { uris.map { persist(it); it to DocumentOpener.displayName(context, it) } }
+            repo.addBooks(withContext(Dispatchers.IO) { unzipped(context, files) })
             scanner.refresh()
         }
     }
@@ -148,15 +147,13 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
             onSystemPicker = { browse = null; if (mode == BrowseMode.OPEN) openOne.launch(ANY_FILE) else addMany.launch(ANY_FILE) },
             onOpen = { f ->
                 browse = null
-                val uri = Uri.fromFile(f).toString()
-                scope.launch { repo.touchBookIfNew(uri, f.name); scanner.refresh() }
-                onOpen(uri)
+                onOpenFile(Uri.fromFile(f), f.name)
             },
             onAdd = { files, folder ->
                 browse = null
                 scope.launch {
                     if (folder != null) repo.addFolder(Uri.fromFile(folder).toString())
-                    else repo.addBooks(files.map { Uri.fromFile(it).toString() to it.name })
+                    else repo.addBooks(withContext(Dispatchers.IO) { unzipped(context, files.map { Uri.fromFile(it) to it.name }) })
                     scanner.refresh()
                 }
             },
@@ -248,6 +245,13 @@ fun LibraryScreen(settings: Settings, repo: SettingsRepository, onOpen: (String)
     }
 }
 
+/** Files picked by hand, with the books of ZIP archives in place of the archives (a ZIP of pictures is a comic). */
+private fun unzipped(context: android.content.Context, files: List<Pair<Uri, String>>): List<Pair<String, String>> = files.flatMap { (uri, name) ->
+    val books = if (ZipBooks.isZip(name))
+        runCatching { ZipBooks.contents(context, uri).books }.getOrDefault(emptyList()) else emptyList()
+    books.ifEmpty { listOf(uri.toString() to name) }
+}
+
 private const val UNDO_MS = 6000L
 private const val UNDO_MANY_MS = 12000L
 
@@ -268,7 +272,18 @@ internal fun booksCount(n: Int): String {
 private fun finishRemoval(context: android.content.Context, rm: Removal) {
     kotlin.concurrent.thread {
         var failed = 0
+        // Books inside a ZIP: the archive goes only when every book in it does.
+        val uris = rm.books.mapTo(HashSet()) { it.uri }
+        val archives = rm.books.filter { ZipBooks.isEntry(it.uri) }.map { ZipBooks.archiveOf(Uri.parse(it.uri)) }.distinct()
+        val whole = if (!rm.withFile) emptyList() else archives.filter { a ->
+            runCatching { ZipBooks.contents(context, a).books.all { it.first in uris } }.getOrDefault(false)
+        }
         for (book in rm.books) if (!finishOne(context, book.uri, rm)) failed++
+        for (a in whole) if (!deleteFile(context, a)) failed++
+        val kept = rm.withFile && whole.size < archives.size
+        if (kept && failed == 0) android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(context, "ZIP-архив остался: в нём есть другие книги", android.widget.Toast.LENGTH_LONG).show()
+        }
         if (failed > 0) android.os.Handler(android.os.Looper.getMainLooper()).post {
             android.widget.Toast.makeText(context,
                 if (rm.books.size == 1) "Файл удалить не удалось: приложение-источник не разрешает"
@@ -277,17 +292,19 @@ private fun finishRemoval(context: android.content.Context, rm: Removal) {
     }
 }
 
+private fun deleteFile(context: android.content.Context, u: Uri): Boolean =
+    if (u.scheme == "file") java.io.File(u.path!!).delete()
+    else runCatching { DocumentsContract.deleteDocument(context.contentResolver, u) }.getOrDefault(false)
+
 /** Returns false if the file was to be deleted and couldn't be. */
 private fun finishOne(context: android.content.Context, uri: String, rm: Removal): Boolean {
     run {
         Covers.delete(context, uri)
         if (rm.withNotes || rm.withFile) AnnotationStore(context, uri).delete()
         val u = Uri.parse(uri)
-        var ok = true
-        if (rm.withFile) {
-            ok = if (u.scheme == "file") java.io.File(u.path!!).delete()
-                else runCatching { DocumentsContract.deleteDocument(context.contentResolver, u) }.getOrDefault(false)
-        }
+        // The archive and its read permission are shared by all the books in it.
+        if (ZipBooks.isEntry(u)) return true
+        val ok = !rm.withFile || deleteFile(context, u)
         // Keep the read permission while notes are kept (the book can come back), and for folder books.
         if ((rm.withNotes || rm.withFile) && u.scheme == "content" && !DocumentsContract.isTreeUri(u)) runCatching {
             context.contentResolver.releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -352,8 +369,8 @@ private fun LibraryTab(
     if (settings.library.isEmpty()) {
         Text(
             "Библиотека пуста. «+ Книги или папка»: отметьте файлы или нажмите «Вся папка» — все книги из папки " +
-                "(например Documents/Books), новые файлы из неё появятся сами.\n\nФорматы: EPUB, FB2, FB2.ZIP, MOBI, AZW3, PDF, " +
-                "DjVu, XPS, DOCX, ODT, RTF, TXT, HTML, Markdown, CBZ, CBR, CB7.",
+                "(например Documents/Books), новые файлы из неё появятся сами.\n\nФорматы: EPUB, FB2, MOBI, AZW3, PDF, " +
+                "DjVu, XPS, DOCX, ODT, RTF, TXT, HTML, Markdown, CBZ, CBR, CB7. Книги внутри ZIP тоже найдутся.",
             modifier = Modifier.padding(top = 16.dp),
         )
         return
@@ -546,7 +563,7 @@ private fun BookActionsDialog(
                     ) {
                         Checkbox(checked = withFile, onCheckedChange = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("И сам файл с устройства")
+                        Text(if (ZipBooks.isEntry(book.uri)) "И ZIP-архив, если в нём нет других книг" else "И сам файл с устройства")
                     }
                     TextButton(onClick = { onRemove(withNotes || withFile, withFile) }) { Text("Удалить") }
                 }

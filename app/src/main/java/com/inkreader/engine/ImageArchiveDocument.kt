@@ -78,7 +78,7 @@ class ImageArchiveDocument(
 }
 
 class ZipImageSource(file: File) : ImageSource {
-    private val zip = ZipFile(file)
+    private val zip = ZipFile(file, Charsets.ISO_8859_1)   // names in any encoding
     private val entries = zip.entries().toList()
         .filter { !it.isDirectory && ImageArchiveDocument.isImage(it.name) && !it.name.startsWith("__MACOSX") }
         .sortedWith(compareBy(ImageArchiveDocument.naturalOrder) { it.name })

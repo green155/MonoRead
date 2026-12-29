@@ -77,16 +77,7 @@ fun FileBrowser(
     BackHandler { if (allowed && dir != root) up() else onCancel() }
 
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        // The dialog is a window of its own: its status bar icons follow the app's theme too.
-        val view = androidx.compose.ui.platform.LocalView.current
-        val night = com.inkreader.ui.theme.LocalNight.current
-        androidx.compose.runtime.SideEffect {
-            (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.let { w ->
-                val bars = androidx.core.view.WindowCompat.getInsetsController(w, view)
-                bars.isAppearanceLightStatusBars = !night
-                bars.isAppearanceLightNavigationBars = !night
-            }
-        }
+        DialogBars()
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -161,10 +152,24 @@ fun FileBrowser(
     }
 }
 
+/** A full-screen dialog is a window of its own: its status bar icons follow the app's theme too. */
+@Composable
+internal fun DialogBars() {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val night = com.inkreader.ui.theme.LocalNight.current
+    androidx.compose.runtime.SideEffect {
+        (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.let { w ->
+            val bars = androidx.core.view.WindowCompat.getInsetsController(w, view)
+            bars.isAppearanceLightStatusBars = !night
+            bars.isAppearanceLightNavigationBars = !night
+        }
+    }
+}
+
 /** The folder the browser was last in, for the next time (this run of the app). */
 private object BrowserMemory { var last: File? = null }
 
-private val NOT_BOOKS = setOf(BookFormat.IMAGE, BookFormat.ZIP, BookFormat.SVG)
+private val NOT_BOOKS = setOf(BookFormat.IMAGE, BookFormat.SVG)
 
 private class Entry(val file: File, val dir: Boolean)
 

@@ -39,6 +39,7 @@
 | RTF | свой конвертер RTF → HTML (кодировки `\ansicpg`, `\uN`) → MuPDF |
 | TXT, HTML, Markdown, SVG | MuPDF |
 | CBZ / CBT | MuPDF |
+| ZIP с книгами | каждая книга внутри — отдельная в библиотеке; распаковывается во временный кэш при чтении, архив не меняется |
 | CBR (RAR4), CB7, ZIP с картинками | junrar / commons-compress → свой просмотрщик картинок |
 | DjVu | DjVuLibre (C++, собирается через NDK из `app/src/main/cpp`) |
 | PNG, JPG, TIFF / WEBP, GIF, BMP, HEIC | MuPDF / Android BitmapFactory |

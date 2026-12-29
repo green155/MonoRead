@@ -15,7 +15,7 @@ object BookId {
     private const val CHUNK = 64 * 1024
 
     fun of(context: Context, uri: Uri): String? = runCatching {
-        context.contentResolver.openFileDescriptor(uri, "r")!!.use { pfd ->
+        context.contentResolver.openFileDescriptor(com.inkreader.engine.DocumentOpener.plain(context, uri), "r")!!.use { pfd ->
             FileInputStream(pfd.fileDescriptor).use { input ->
                 val ch = input.channel
                 val size = pfd.statSize

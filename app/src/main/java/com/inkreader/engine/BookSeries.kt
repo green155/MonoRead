@@ -52,11 +52,11 @@ data class BookSeries(val name: String, val number: Float) {
         fun read(format: BookFormat, input: InputStream): BookSeries? = runCatching {
             when (format) {
                 BookFormat.FB2 -> fromFb2(decode(head(input)))
-                BookFormat.FB2_ZIP -> ZipInputStream(input).use { z ->
+                BookFormat.FB2_ZIP -> ZipInputStream(input, Charsets.ISO_8859_1).use { z ->
                     generateSequence { z.nextEntry }.firstOrNull { it.name.lowercase().endsWith(".fb2") }
                         ?.let { fromFb2(decode(head(z))) }
                 }
-                BookFormat.EPUB -> ZipInputStream(input).use { z ->
+                BookFormat.EPUB -> ZipInputStream(input, Charsets.ISO_8859_1).use { z ->
                     generateSequence { z.nextEntry }.firstOrNull { it.name.lowercase().endsWith(".opf") }
                         ?.let { fromOpf(String(head(z, 1_000_000), Charsets.UTF_8)) }
                 }

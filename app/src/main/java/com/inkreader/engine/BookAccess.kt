@@ -26,6 +26,7 @@ object BookAccess {
 
     /** The same document reached through a library folder (whose permission is kept), or null. */
     fun viaFolder(context: Context, uri: Uri, folders: List<String>): Uri? {
+        if (ZipBooks.isEntry(uri)) return viaFolder(context, ZipBooks.archiveOf(uri), folders)?.let { ZipBooks.entryUri(it, ZipBooks.entryName(uri)) }
         if (uri.scheme != "content" || !DocumentsContract.isDocumentUri(context, uri)) return null
         val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
         for (tree in folders.map(Uri::parse)) {

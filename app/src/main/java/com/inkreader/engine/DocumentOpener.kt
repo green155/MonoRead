@@ -13,13 +13,22 @@ import java.util.zip.ZipFile
 object DocumentOpener {
 
     fun displayName(context: Context, uri: Uri): String =
-        runCatching {
+        if (ZipBooks.isEntry(uri)) ZipBooks.entryName(uri).substringAfterLast('/')
+        else runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
         }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "book"
 
-    fun open(context: Context, uri: Uri): Document {
-        val name = displayName(context, uri)
+    /** The book's bytes, wherever it lies (a book inside a ZIP is unpacked first). */
+    fun input(context: Context, uri: Uri): java.io.InputStream? = context.contentResolver.openInputStream(plain(context, uri))
+
+    /** [uri] itself, or the unpacked copy of a book inside a ZIP. */
+    fun plain(context: Context, uri: Uri): Uri =
+        if (ZipBooks.isEntry(uri)) Uri.fromFile(cacheCopy(context, uri, displayName(context, uri))) else uri
+
+    fun open(context: Context, uri: Uri): Document = open(context, plain(context, uri), displayName(context, uri))
+
+    private fun open(context: Context, uri: Uri, name: String): Document {
         val head = context.contentResolver.openInputStream(uri)?.use { s ->
             val b = ByteArray(512); val n = s.read(b); if (n > 0) b.copyOf(n) else ByteArray(0)
         } ?: error("Не удалось прочитать файл")
@@ -29,7 +38,12 @@ object DocumentOpener {
         // Trust the content over the extension for archives and mislabelled files.
         if (byMagic != null && byMagic != BookFormat.ZIP && byMagic != format &&
             format !in setOf(BookFormat.MOBI, BookFormat.CBR, BookFormat.CB7)) format = byMagic
-        if (format == BookFormat.ZIP || (byMagic == BookFormat.ZIP && format == BookFormat.CBR)) format = refineZip(context, uri, name)
+        if (format == BookFormat.ZIP || (byMagic == BookFormat.ZIP && format == BookFormat.CBR)) {
+            format = refineZip(context, uri, name)
+            // Books in the archive, and it was opened as a whole: the first one.
+            if (format == BookFormat.ZIP) runCatching { ZipBooks.contents(context, uri).books.firstOrNull() }.getOrNull()
+                ?.let { return open(context, Uri.parse(it.first)) }
+        }
         val base = name.substringBeforeLast('.')
 
         return when (format) {
@@ -54,7 +68,7 @@ object DocumentOpener {
 
             BookFormat.FB2_ZIP -> {
                 val file = cacheCopy(context, uri, name)
-                val bytes = ZipFile(file).use { z ->
+                val bytes = ZipFile(file, ANY_NAMES).use { z ->
                     val e = z.entries().toList().firstOrNull { it.name.lowercase().endsWith(".fb2") }
                         ?: error("В архиве нет файла .fb2")
                     z.getInputStream(e).use { it.readBytes() }
@@ -116,7 +130,7 @@ object DocumentOpener {
 
     /** A plain .zip may hold an FB2 book, an EPUB without extension, or comic images. */
     private fun refineZip(context: Context, uri: Uri, name: String): BookFormat {
-        val names = ZipFile(cacheCopy(context, uri, name)).use { z -> z.entries().toList().map { it.name.lowercase() } }
+        val names = ZipFile(cacheCopy(context, uri, name), ANY_NAMES).use { z -> z.entries().toList().map { it.name.lowercase() } }
         return when {
             names.any { it.endsWith(".fb2") } -> BookFormat.FB2_ZIP
             "mimetype" in names && names.any { it.endsWith("content.opf") || it.endsWith(".opf") } -> BookFormat.EPUB
@@ -125,6 +139,9 @@ object DocumentOpener {
             else -> BookFormat.ZIP
         }
     }
+
+    /** Accepts file names in any encoding (UTF-8 ones are marked as such); only extensions matter here. */
+    private val ANY_NAMES = Charsets.ISO_8859_1
 
     private fun readAll(context: Context, uri: Uri): ByteArray =
         context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Не удалось прочитать файл")
@@ -138,12 +155,17 @@ object DocumentOpener {
         val key = MessageDigest.getInstance("SHA-1").digest(uri.toString().toByteArray()).joinToString("") { "%02x".format(it) }
         val ext = name.substringAfterLast('.', "bin").take(8)
         val file = File(dir, "$key.$ext")
+        // Already a copy (a book unpacked from a ZIP).
+        if (uri.scheme == "file" && uri.path?.startsWith(dir.path + "/") == true) return File(uri.path!!)
+        val zipped = ZipBooks.isEntry(uri)
         val size = runCatching {
+            if (zipped) return@runCatching ZipBooks.size(context, uri)
             context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }
         }.getOrNull() ?: -1L
         if (!file.exists() || (size > 0 && file.length() != size)) {
             val tmp = File(dir, "$key.tmp")
-            context.contentResolver.openInputStream(uri)?.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+            if (zipped) ZipBooks.extract(context, uri, tmp)
+            else context.contentResolver.openInputStream(uri)?.use { input -> tmp.outputStream().use { input.copyTo(it) } }
                 ?: error("Не удалось прочитать файл")
             tmp.renameTo(file)
         }

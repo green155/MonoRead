@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import com.inkreader.engine.BookFormat
 import com.inkreader.engine.DocumentOpener
+import com.inkreader.engine.ZipBooks
 import com.inkreader.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +41,7 @@ class LibraryScanner(private val context: Context, private val repo: SettingsRep
                     val folders = repo.settings.first().folders
                     for ((i, tree) in folders.withIndex()) {
                         _progress.value = Progress(i, folders.size, "Ищу книги в папках")
-                        val found = runCatching { listBooks(Uri.parse(tree)) }.getOrDefault(emptyList())
+                        val found = runCatching { unpackZips(listBooks(Uri.parse(tree))) }.getOrDefault(emptyList())
                         if (found.isNotEmpty()) repo.addBooks(found, fromFolder = true)
                     }
                     val todo = repo.settings.first().library.filter { !it.scanned }
@@ -59,6 +60,21 @@ class LibraryScanner(private val context: Context, private val repo: SettingsRep
                 }
             }
         }
+    }
+
+    /** ZIP archives in a folder: their books instead; archives without books are left out. */
+    private suspend fun unpackZips(found: List<Pair<String, String>>): List<Pair<String, String>> {
+        val library = repo.settings.first().library.mapTo(HashSet()) { it.uri }
+        val out = mutableListOf<Pair<String, String>>()
+        for (b in found) {
+            if (out.size >= MAX_BOOKS) break
+            if (!ZipBooks.isZip(b.second)) { out += b; continue }
+            val books = runCatching { ZipBooks.contents(context, Uri.parse(b.first)).books }.getOrDefault(emptyList())
+            // Opened as a whole by an older version: its place and notes go to the book inside.
+            if (books.isNotEmpty() && b.first in library) repo.moveBook(b.first, books[0].first)
+            out += books
+        }
+        return out.take(MAX_BOOKS)
     }
 
     private suspend fun scanBook(uri: String) {
@@ -84,8 +100,7 @@ class LibraryScanner(private val context: Context, private val repo: SettingsRep
         val u = Uri.parse(uri)
         val name = DocumentOpener.displayName(context, u)
         val format = BookFormat.fromName(name) ?: return null
-        val input = if (u.scheme == "file" || u.scheme == null) java.io.File(u.path!!).inputStream()
-            else context.contentResolver.openInputStream(u) ?: return null
+        val input = DocumentOpener.input(context, u) ?: return null
         input.buffered().use { com.inkreader.engine.BookSeries.read(format, it) }
     }.getOrNull()
 
@@ -105,8 +120,9 @@ class LibraryScanner(private val context: Context, private val repo: SettingsRep
     }
 
     private companion object {
-        /** Openable, but in a folder these are photos and archives, not books. */
-        val NOT_BOOKS = setOf(BookFormat.IMAGE, BookFormat.ZIP, BookFormat.SVG)
+        /** Openable, but in a folder these are photos, not books. */
+        val NOT_BOOKS = setOf(BookFormat.IMAGE, BookFormat.SVG)
+        const val MAX_BOOKS = 5000
     }
 
     /** Every supported book in a document tree, recursively (depth and count capped). */

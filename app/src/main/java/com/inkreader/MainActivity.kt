@@ -28,6 +28,9 @@ import com.inkreader.display.EinkController
 import com.inkreader.settings.PageTheme
 import com.inkreader.settings.TextSettings
 import com.inkreader.ui.reader.PageColors
+import com.inkreader.engine.ZipBooks
+import com.inkreader.ui.library.Archive
+import com.inkreader.ui.library.ArchiveDialog
 import com.inkreader.ui.library.LibraryScreen
 import com.inkreader.ui.reader.PageCommand
 import com.inkreader.ui.reader.PageKeys
@@ -37,6 +40,8 @@ import com.inkreader.ui.theme.AppTheme
 class MainActivity : ComponentActivity() {
 
     private val openedFromIntent = mutableStateOf<String?>(null)
+    /** A ZIP with several books, waiting for the reader to choose one. */
+    private val archive = mutableStateOf<Archive?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,7 +67,7 @@ class MainActivity : ComponentActivity() {
             AppTheme(profile, eink, if (night) PageColors.inkOf(text.nightTone) else null) {
                 val book = openBook
                 if (book == null) {
-                    LibraryScreen(settings = s, repo = repo, onOpen = { openBook = it })
+                    LibraryScreen(settings = s, repo = repo, onOpenFile = ::openFile, onOpen = { openBook = it })
                 } else {
                     BackHandler { openBook = null }
                     ReaderScreen(
@@ -71,6 +76,17 @@ class MainActivity : ComponentActivity() {
                         repo = repo,
                         onClose = { openBook = null },
                         onReopen = { openBook = it },
+                    )
+                }
+                archive.value?.let { a ->
+                    ArchiveDialog(
+                        a,
+                        onOpen = { b -> archive.value = null; lifecycleScope.launch { show(b.first, b.second) } },
+                        onAddAll = {
+                            archive.value = null
+                            lifecycleScope.launch { repo.addBooks(a.books); (application as InkReaderApp).scanner.refresh() }
+                        },
+                        onCancel = { archive.value = null },
                     )
                 }
             }
@@ -122,9 +138,34 @@ class MainActivity : ComponentActivity() {
                 com.inkreader.engine.BookAccess.keep(this@MainActivity, uri, folders)
             }.toString()
             repo.moveBook(uri.toString(), kept)
-            repo.touchBookIfNew(kept, title)
-            openedFromIntent.value = kept
+            openFile(Uri.parse(kept), title)
         }
+    }
+
+    /** Opens a file; for a ZIP the book inside it, or a choice when there are several. */
+    private fun openFile(uri: Uri, name: String) {
+        lifecycleScope.launch {
+            val books = if (!ZipBooks.isZip(name)) emptyList() else withContext(kotlinx.coroutines.Dispatchers.IO) {
+                // Damaged or unreadable: the reader shows the error.
+                runCatching { ZipBooks.contents(this@MainActivity, uri).books }.getOrDefault(emptyList())
+            }
+            when (books.size) {
+                0 -> show(uri.toString(), name)
+                1 -> {
+                    // Read as a whole by an older version: its place moves along.
+                    (application as InkReaderApp).settings.moveBook(uri.toString(), books[0].first)
+                    show(books[0].first, books[0].second)
+                }
+                else -> archive.value = Archive(name, books)
+            }
+        }
+    }
+
+    private suspend fun show(uri: String, name: String) {
+        val app = application as InkReaderApp
+        app.settings.touchBookIfNew(uri, name)
+        openedFromIntent.value = uri
+        app.scanner.refresh()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
