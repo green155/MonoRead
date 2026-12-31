@@ -13,6 +13,7 @@ import com.inkreader.display.DisplayProfile
 import com.inkreader.sync.Device
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore("settings")
@@ -20,7 +21,7 @@ private val Context.dataStore by preferencesDataStore("settings")
 data class Settings(
     val displayMode: DisplayMode = DisplayMode.AUTO,
     /** E-ink: full refresh every N page turns (0 = never). */
-    val fullRefreshEvery: Int = 6,
+    val fullRefreshEvery: Int = 0,
     /** Every book in the library, unordered. */
     val library: List<RecentBook> = emptyList(),
     /** Text settings are kept per display profile: Palma and a phone need different sizes. */
@@ -35,8 +36,7 @@ data class Settings(
     val syncDrive: Boolean = false,
     /** The Google account the Drive sync is signed in with, for display. */
     val syncAccount: String? = null,
-    /** What a tap does in each cell of a 3×3 grid over the page, see [TapZones]. */
-    val tapZones: String = TapZones.DEFAULT,
+    val tapZones: TapZones = TapZones.CENTER,
     /** Mirror the zones left-right (for the left hand). */
     val leftHanded: Boolean = false,
     /** Volume up turns forward instead of back. */
@@ -205,7 +205,7 @@ class SettingsRepository(private val context: Context) {
         fun indent(p: DisplayProfile) = booleanPreferencesKey("indent_${p.name}")
         fun hyphens(p: DisplayProfile) = booleanPreferencesKey("hyphens_${p.name}")
         fun crop(p: DisplayProfile) = booleanPreferencesKey("crop_${p.name}")
-        val tapZones = stringPreferencesKey("tap_zones")
+        val tapZones = stringPreferencesKey("tap_layout")
         val leftHanded = booleanPreferencesKey("left_handed")
         val invertVolume = booleanPreferencesKey("invert_volume")
         val covers = booleanPreferencesKey("library_covers")
@@ -213,18 +213,19 @@ class SettingsRepository(private val context: Context) {
         fun awake(p: DisplayProfile) = intPreferencesKey("awake_${p.name}")
     }
 
+    /** Read off the main thread: the whole library is decoded each time, also after every page turn. */
     val settings: Flow<Settings> = context.dataStore.data.map { p ->
         Settings(
             displayMode = p[K.displayMode]?.let { runCatching { DisplayMode.valueOf(it) }.getOrNull() }
                 ?: DisplayMode.AUTO,
-            fullRefreshEvery = p[K.fullRefreshEvery] ?: 6,
+            fullRefreshEvery = p[K.fullRefreshEvery] ?: 0,
             library = decodeRecent(p[K.recent]),
             folders = p[K.folders].orEmpty().sorted(),
             syncUri = p[K.syncUri],
             syncDrive = p[K.syncDrive] ?: false,
             syncAccount = p[K.syncAccount],
             translateTo = p[K.translateTo] ?: "ru",
-            tapZones = p[K.tapZones]?.takeIf { TapZones.valid(it) } ?: TapZones.DEFAULT,
+            tapZones = TapZones.entries.firstOrNull { it.name == p[K.tapZones] } ?: TapZones.CENTER,
             leftHanded = p[K.leftHanded] ?: false,
             invertVolume = p[K.invertVolume] ?: false,
             covers = p[K.covers] ?: true,
@@ -247,7 +248,7 @@ class SettingsRepository(private val context: Context) {
                 )
             },
         )
-    }
+    }.flowOn(kotlinx.coroutines.Dispatchers.Default)
 
     suspend fun setDisplayMode(mode: DisplayMode) =
         context.dataStore.edit { it[K.displayMode] = mode.name }
@@ -272,7 +273,7 @@ class SettingsRepository(private val context: Context) {
         it[K.nightTone(profile)] = t.nightTone.name
     }
 
-    suspend fun setTapZones(zones: String) = context.dataStore.edit { if (TapZones.valid(zones)) it[K.tapZones] = zones }
+    suspend fun setTapZones(zones: TapZones) = context.dataStore.edit { it[K.tapZones] = zones.name }
     suspend fun setLeftHanded(on: Boolean) = context.dataStore.edit { it[K.leftHanded] = on }
     suspend fun setInvertVolume(on: Boolean) = context.dataStore.edit { it[K.invertVolume] = on }
     suspend fun setCovers(on: Boolean) = context.dataStore.edit { it[K.covers] = on }

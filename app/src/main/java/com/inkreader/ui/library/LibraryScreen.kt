@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -928,28 +929,19 @@ private fun AwakeSection(settings: Settings, repo: SettingsRepository) {
 private fun TapZonesSection(settings: Settings, repo: SettingsRepository) {
     val scope = rememberCoroutineScope()
     Text("Касания страницы", style = MaterialTheme.typography.titleSmall)
-    Text("Нажми на клетку, чтобы сменить действие.", style = MaterialTheme.typography.bodySmall)
-    Column(
-        Modifier.padding(vertical = 6.dp).border(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
-        for (row in 0..2) Row {
-            for (col in 0..2) {
-                val action = com.inkreader.settings.TapZones.action(settings.tapZones, col, row, settings.leftHanded)
-                val index = row * 3 + (if (settings.leftHanded) 2 - col else col)
-                Box(
-                    Modifier.weight(1f).size(height = 44.dp, width = 0.dp)
-                        .border(0.5.dp, MaterialTheme.colorScheme.outline)
-                        .combinedClickable(onClick = {
-                            scope.launch { repo.setTapZones(com.inkreader.settings.TapZones.cycle(settings.tapZones, index)) }
-                        }),
-                    contentAlignment = Alignment.Center,
-                ) { Text(action.label, style = MaterialTheme.typography.bodySmall, maxLines = 1) }
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        for (layout in com.inkreader.settings.TapZones.entries) Column(
+            Modifier.weight(1f).combinedClickable(onClick = { scope.launch { repo.setTapZones(layout) } }),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            TapZonesPicture(layout, settings.leftHanded)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = settings.tapZones == layout, onClick = null)
+                Text(layout.label, Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp), style = MaterialTheme.typography.bodySmall)
             }
         }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { scope.launch { repo.setTapZones(com.inkreader.settings.TapZones.DEFAULT) } }) { Text("Сбросить") }
-    }
+    Text("← назад, → вперёд. Свайп тоже листает.", style = MaterialTheme.typography.bodySmall)
     Row(Modifier.fillMaxWidth().toggleable(settings.leftHanded) { on -> scope.launch { repo.setLeftHanded(on) } },
         verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked = settings.leftHanded, onCheckedChange = null)
@@ -961,6 +953,26 @@ private fun TapZonesSection(settings: Settings, repo: SettingsRepository) {
         Checkbox(checked = settings.invertVolume, onCheckedChange = null)
         Spacer(Modifier.width(8.dp))
         Text("Громкость вверх — вперёд")
+    }
+}
+
+/** A small page with its tap zones outlined. */
+@Composable
+private fun TapZonesPicture(layout: com.inkreader.settings.TapZones, mirror: Boolean) {
+    val line = MaterialTheme.colorScheme.outline
+    Box(Modifier.size(width = 90.dp, height = 150.dp).border(1.dp, line)) {
+        @Composable
+        fun zone(l: Float, t: Float, r: Float, b: Float, mark: String, border: Boolean) = Box(
+            Modifier.offset(90.dp * l, 150.dp * t).size(90.dp * (r - l), 150.dp * (b - t))
+                .then(if (border) Modifier.background(MaterialTheme.colorScheme.surface).border(1.dp, line) else Modifier),
+            contentAlignment = Alignment.Center,
+        ) { Text(mark, style = MaterialTheme.typography.bodyMedium, maxLines = 1) }
+        val bottom = 0.65f
+        if (mirror) zone(0f, bottom, 0.72f, 1f, "→", false) else zone(0.28f, bottom, 1f, 1f, "→", false)
+        // Drawn in reverse: the zone that wins lies on top.
+        layout.zones(mirror).asReversed().forEach { (z, a) ->
+            zone(z.left, z.top, z.right, z.bottom, if (a == com.inkreader.settings.TapZones.Action.MENU) "☰" else "←", true)
+        }
     }
 }
 

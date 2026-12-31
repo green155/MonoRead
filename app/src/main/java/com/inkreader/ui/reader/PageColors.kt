@@ -45,11 +45,10 @@ data class PageColors(val background: Color, val ink: Color, val dark: Boolean, 
             PageColors(Color.Black, inkOf(it, DisplayProfile.EINK), dark = true, pictureLight = Color(0xFF909090))
         }
 
-        /** The three night tones: colours on a phone, steps of brightness on e-ink. */
+        /** The three night tones: colours on a phone, white or grey on e-ink. */
         fun inkOf(tone: NightTone, profile: DisplayProfile) = if (profile == DisplayProfile.EINK) when (tone) {
             NightTone.GREY -> Color.White
-            NightTone.WARM -> Color(0xFFB4B4B4)
-            NightTone.AMBER -> Color(0xFF808080)
+            NightTone.WARM, NightTone.AMBER -> Color(0xFFB4B4B4)
         } else when (tone) {
             NightTone.GREY -> Color(0xFFC4C4C4)
             NightTone.WARM -> Color(0xFFD0B998)

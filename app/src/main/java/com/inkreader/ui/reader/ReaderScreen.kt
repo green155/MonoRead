@@ -36,10 +36,6 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlin.math.min
 import android.net.Uri
 import android.util.LruCache
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -268,7 +264,6 @@ private fun Reader(
     val toc by produceState<List<TocItem>?>(null, doc, layoutVersion) {
         if (layoutVersion > 0) value = withContext(Dispatchers.Default) { doc.toc() }
     }
-    var direction by remember { mutableIntStateOf(1) }
     var menuVisible by remember { mutableStateOf(false) }
     var bookTab by remember { mutableStateOf<Int?>(null) }   // open contents/bookmarks/notes dialog on this tab
     var flashBlack by remember { mutableStateOf(false) }
@@ -327,7 +322,6 @@ private fun Reader(
     fun goTo(target: Int) {
         val t = target.coerceIn(0, pageCount - 1)
         if (t == page) return
-        direction = if (t > page) 1 else -1
         clearSelection()
         page = t
     }
@@ -439,11 +433,11 @@ private fun Reader(
         else flash()
     }
     LaunchedEffect(refreshRequests) { if (refreshRequests > 0) fullRefresh() }
-    // The menu leaves ghosts of its buttons on e-ink: one full refresh once it closes.
+    // The menu leaves ghosts of its buttons on e-ink: one full refresh once it closes (if refreshes are on at all).
     var menuWasOpen by remember { mutableStateOf(false) }
     LaunchedEffect(menuVisible, bookTab, searchOpen) {
         val open = menuVisible || bookTab != null || searchOpen
-        if (menuWasOpen && !open) { delay(150); fullRefresh() }
+        if (menuWasOpen && !open && settings.fullRefreshEvery > 0) { delay(150); fullRefresh() }
         menuWasOpen = open
     }
 
@@ -560,11 +554,16 @@ private fun Reader(
             }
         }
         DisposableEffect(window) { onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) } }
+        // Drawn ahead (nearly always): on screen in the same frame as the tap.
+        val ahead = remember(page, renderVersion, keepPictures, cache) {
+            cache.get(page)?.let { bmp ->
+                val pics = if (keepPictures) pictures[page] else emptyList()
+                pics?.let { ShownPage(page, renderVersion, Result.success(bmp to it)) }
+            }
+        }
         LaunchedEffect(page, renderVersion, ready, keepPictures) {
             if (!ready) return@LaunchedEffect
-            val content = runCatching { pageFor(page, keepPictures) }
-            coroutineContext.ensureActive()
-            shown = ShownPage(page, renderVersion, content)
+            shown = ahead ?: ShownPage(page, renderVersion, runCatching { pageFor(page, keepPictures) }.also { coroutineContext.ensureActive() })
             // Only now the neighbours: the page being waited for goes first.
             for (n in listOf(page + 1, page - 1)) if (n in 0 until pageCount && cache.get(n) == null) runCatching { pageFor(n, keepPictures) }
         }
@@ -642,8 +641,6 @@ private fun Reader(
                     // (no text there) it clears e-ink ghosting.
                     onLongPress = { pos -> if (pos.y > size.height - (footer + 8.dp).toPx()) refreshRequests++ },
                 ) { pos ->
-                    val col = (pos.x / (size.width / 3f)).toInt().coerceIn(0, 2)
-                    val row = (pos.y / (size.height / 3f)).toInt().coerceIn(0, 2)
                     // Links (footnotes) win over page-turn zones; small marks get a finger-sized margin.
                     val m = margin.toPx()
                     val b = toBitmap(pos - Offset(m, m))
@@ -657,7 +654,7 @@ private fun Reader(
                         linkPopup != null -> linkPopup = null
                         selection != null || activeHighlight != null -> clearSelection()
                         menuVisible -> menuVisible = false
-                        else -> when (TapZones.action(zonesRef.value.first, col, row, zonesRef.value.second)) {
+                        else -> when (zonesRef.value.first.action(pos.x / size.width, pos.y / size.height, zonesRef.value.second)) {
                             TapZones.Action.PREV -> goTo(page - 1)
                             TapZones.Action.NEXT -> goTo(page + 1)
                             TapZones.Action.MENU -> menuVisible = true
@@ -665,15 +662,14 @@ private fun Reader(
                     }
                 }
             }
-            .then(
-                if (profile == DisplayProfile.COLOR) Modifier.pointerInput(doc) {
-                    var dx = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { dx = 0f },
-                        onDragEnd = { if (abs(dx) > 80 && !selecting && selection == null) goTo(if (dx < 0) page + 1 else page - 1) },
-                    ) { _, d -> dx += d }
-                } else Modifier
-            )
+            // On e-ink too: otherwise a swipe counts as a tap where the finger was lifted, i.e. turns the wrong way.
+            .pointerInput(doc) {
+                var dx = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { dx = 0f },
+                    onDragEnd = { if (abs(dx) > 24.dp.toPx() && !selecting && selection == null) goTo(if (dx < 0) page + 1 else page - 1) },
+                ) { _, d -> dx += d }
+            }
 
         val pageOverlaysRef = rememberUpdatedState(pageOverlays)
         val selectGestures = if (!doc.hasText) Modifier else Modifier.pointerInput(doc, renderVersion) {
@@ -703,6 +699,9 @@ private fun Reader(
             )
         }
 
+        // The page, its number and its bookmark change together: one update of an e-ink panel per turn.
+        val current = ahead ?: shown
+        val onScreen = current?.page ?: page
         Column(Modifier.fillMaxSize().then(gestures)) {
             Box(
                 Modifier.weight(1f).fillMaxWidth().padding(margin)
@@ -710,27 +709,10 @@ private fun Reader(
                     .then(selectGestures),
                 contentAlignment = Alignment.Center,
             ) {
-                val current = shown
                 if (ready && current != null) {
-                    if (profile == DisplayProfile.COLOR) {
-                        AnimatedContent(
-                            targetState = current,
-                            transitionSpec = {
-                                slideInHorizontally { w -> w * direction } togetherWith slideOutHorizontally { w -> -w * direction }
-                            },
-                            contentKey = { it.page to it.version },
-                            label = "page",
-                        ) { p ->
-                            Box(Modifier.fillMaxSize().background(colors.background)) {
-                                PageImage(p, colors, profile,
-                                    if (p.page == page) pageOverlays else emptyList(), if (p.page == page) selection else null)
-                            }
-                        }
-                    } else {
-                        PageImage(current, colors, profile,
-                            if (current.page == page) pageOverlays else emptyList(), if (current.page == page) selection else null)
-                    }
-                    if (bookmarkHere != null) Icon(
+                    PageImage(current, colors, profile,
+                        if (current.page == page) pageOverlays else emptyList(), if (current.page == page) selection else null)
+                    if (notes.bookmarks.any { pageOf(it.page, it.progress) == onScreen }) Icon(
                         BookIcons.Bookmark, "Закладка",
                         tint = if (profile == DisplayProfile.COLOR) Color(0xFFD32F2F) else colors.ink,
                         modifier = Modifier.align(Alignment.TopEnd).offset(y = (-4).dp).size(28.dp),
@@ -738,9 +720,9 @@ private fun Reader(
                 }
             }
             if (ready) Footer(
-                chapter = toc?.lastOrNull { it.page in 0..page }?.title ?: title,
-                chapterLeft = toc?.map { it.page }?.filter { it > page }?.minOrNull()?.let { it - page },
-                page = page, count = pageCount, colors = colors, ticking = profile == DisplayProfile.COLOR,
+                chapter = toc?.lastOrNull { it.page in 0..onScreen }?.title ?: title,
+                chapterLeft = toc?.map { it.page }?.filter { it > onScreen }?.minOrNull()?.let { it - onScreen },
+                page = onScreen, count = pageCount, colors = colors, ticking = profile == DisplayProfile.COLOR,
                 modifier = Modifier.height(footer).padding(horizontal = margin.coerceAtLeast(12.dp)),
             )
         }
@@ -1018,13 +1000,11 @@ private fun Footer(chapter: String, chapterLeft: Int?, page: Int, count: Int, co
     val percent = if (count <= 1) 100 else (page * 100) / (count - 1)
     // On a color screen the clock ticks every minute. On e-ink it is set when the page turns:
     // a still page then costs no power at all, while a ticking clock would update the panel.
-    val time by produceState(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date()), page, ticking) {
-        value = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
-        while (ticking) {
-            delay(60_000L - System.currentTimeMillis() % 60_000L)
-            value = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
-        }
+    var minute by remember { mutableIntStateOf(0) }
+    if (ticking) LaunchedEffect(Unit) {
+        while (true) { delay(60_000L - System.currentTimeMillis() % 60_000L); minute++ }
     }
+    val time = remember(page, minute) { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date()) }
     val style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, color = colors.ink.copy(alpha = 0.75f))
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(chapter, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -1225,13 +1205,11 @@ internal fun ThemeRow(text: TextSettings, profile: DisplayProfile, compact: Bool
         if (PageColors.isNight(current)) {
             androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val eink = profile == DisplayProfile.EINK
-                listOf(
-                    NightTone.GREY to if (eink) "Белый" else "Серый",
-                    NightTone.WARM to if (eink) "Серый" else "Тёплый",
-                    NightTone.AMBER to if (eink) "Тусклый" else "Янтарный",
-                ).forEach { (t, label) ->
+                val tones = if (eink) listOf(NightTone.GREY to "Белый", NightTone.WARM to "Серый")
+                    else listOf(NightTone.GREY to "Серый", NightTone.WARM to "Тёплый", NightTone.AMBER to "Янтарный")
+                tones.forEach { (t, label) ->
                     FilterChip(
-                        selected = text.nightTone == t, onClick = { onText(text.copy(nightTone = t)) },
+                        selected = text.nightTone == t || (eink && t == NightTone.WARM && text.nightTone == NightTone.AMBER), onClick = { onText(text.copy(nightTone = t)) },
                         label = {
                             Text(label, maxLines = 1, softWrap = false, color = PageColors.inkOf(t, profile),
                                 modifier = if (compact) Modifier else Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
