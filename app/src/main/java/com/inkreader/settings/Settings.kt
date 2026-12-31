@@ -68,7 +68,7 @@ data class Settings(
 /** Page colours. AUTO follows the phone's dark theme. SEPIA is offered on colour screens only. */
 enum class PageTheme { AUTO, DAY, NIGHT, SEPIA }
 
-/** Text colour of the night theme on colour screens; the background is always pure black. */
+/** Text colour of the night theme (steps of brightness on e-ink); the background is always pure black. */
 enum class NightTone { GREY, WARM, AMBER }
 
 /**

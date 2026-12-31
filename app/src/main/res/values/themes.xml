@@ -2,6 +2,8 @@
     <!-- Window theme only; all UI is Compose. No window animations (matters on e-ink). -->
     <style name="Theme.InkReader" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowAnimationStyle">@null</item>
+        <!-- No start window (before Android 12): it knows only the system theme and flashed white at night. -->
+        <item name="android:windowDisablePreview">true</item>
         <item name="android:windowBackground">@android:color/white</item>
         <item name="android:statusBarColor">@android:color/white</item>
         <item name="android:windowLightStatusBar">true</item>

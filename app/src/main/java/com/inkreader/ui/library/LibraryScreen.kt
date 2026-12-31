@@ -644,7 +644,7 @@ private fun BookRow(book: RecentBook, coverHeight: Dp, onLongClick: () -> Unit, 
                 val c = cover
                 if (c != null) Image(c.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
                     // White covers glare on a black screen.
-                    colorFilter = if (night) androidx.compose.ui.graphics.ColorFilter.tint(Color(0xFFA0A0A0), androidx.compose.ui.graphics.BlendMode.Modulate) else null)
+                    colorFilter = if (night) androidx.compose.ui.graphics.ColorFilter.tint(Color(if (eink) 0xFF707070 else 0xFFA0A0A0), androidx.compose.ui.graphics.BlendMode.Modulate) else null)
                 else Text(BookFormat.fromName(book.uri.substringAfterLast("%2F"))?.label ?: "📖",
                     style = MaterialTheme.typography.labelSmall, color = if (night) MaterialTheme.colorScheme.onSurface else Color.Black)
             }

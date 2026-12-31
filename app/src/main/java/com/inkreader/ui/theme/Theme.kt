@@ -17,7 +17,7 @@ import com.inkreader.display.DisplayProfile
 import com.inkreader.display.EinkController
 
 val LocalDisplayProfile = staticCompositionLocalOf { DisplayProfile.COLOR }
-/** The app is in its night theme on a colour screen. */
+/** The app is in its night theme. */
 val LocalNight = staticCompositionLocalOf { false }
 val LocalEink = staticCompositionLocalOf<EinkController> { EinkController.NoOp }
 
@@ -36,6 +36,25 @@ private val EinkColors = lightColorScheme(
     surfaceContainerLowest = Color.White, surfaceTint = Color.White,
     outline = Color.Black, outlineVariant = Color.Black,
     inverseSurface = Color.Black, inverseOnSurface = Color.White,
+)
+
+/** Night on e-ink: as little light as possible, the panel reflects its front light only where it is not black. */
+private fun einkNightColors(ink: Color) = darkColorScheme(
+    primary = ink, onPrimary = Color.Black,
+    primaryContainer = Color.Black, onPrimaryContainer = ink,
+    secondary = ink, onSecondary = Color.Black,
+    // Ticked chips and the rest of a slider: one dark grey, or they could not be told apart.
+    secondaryContainer = Color(0xFF444444), onSecondaryContainer = ink,
+    tertiary = ink, onTertiary = Color.Black,
+    background = Color.Black, onBackground = ink,
+    surface = Color.Black, onSurface = ink,
+    surfaceVariant = Color.Black, onSurfaceVariant = ink,
+    surfaceDim = Color.Black, surfaceBright = Color.Black,
+    surfaceContainerLowest = Color.Black, surfaceContainerLow = Color.Black,
+    surfaceContainer = Color.Black, surfaceContainerHigh = Color.Black,
+    surfaceContainerHighest = Color.Black, surfaceTint = Color.Black,
+    outline = Color(0xFF777777), outlineVariant = Color(0xFF555555),
+    inverseSurface = ink, inverseOnSurface = Color.Black,
 )
 
 /** Night on a phone: everything pure black (OLED pixels off), text and controls in the page's night tone. */
@@ -63,12 +82,12 @@ private fun nightColors(ink: Color) = Color(0xFF1C1C1C).let { raised ->
 fun AppTheme(
     profile: DisplayProfile,
     eink: EinkController,
-    /** The night text colour when the app is in its night theme, else null. Colour screens only. */
+    /** The night text colour when the app is in its night theme, else null. */
     nightInk: Color? = null,
     content: @Composable () -> Unit,
 ) {
     val colors = when (profile) {
-        DisplayProfile.EINK -> EinkColors
+        DisplayProfile.EINK -> if (nightInk != null) remember(nightInk) { einkNightColors(nightInk) } else EinkColors
         DisplayProfile.COLOR -> {
             val ctx = LocalContext.current
             if (nightInk != null) remember(nightInk) { nightColors(nightInk) }
@@ -80,7 +99,7 @@ fun AppTheme(
         CompositionLocalProvider(
             LocalDisplayProfile provides profile,
             LocalEink provides eink,
-            LocalNight provides (profile == DisplayProfile.COLOR && nightInk != null),
+            LocalNight provides (nightInk != null),
             // No ripples on e-ink: every animated frame is a visible panel update.
             LocalRippleConfiguration provides
                 if (profile == DisplayProfile.EINK) null else LocalRippleConfiguration.current,

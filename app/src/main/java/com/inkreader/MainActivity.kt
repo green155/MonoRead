@@ -47,6 +47,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Draw behind the system bars: the window keeps its size when the reader hides or shows them.
         enableEdgeToEdge()
+        // The settings are read a moment later: until then the window is as dark as last time.
+        if (getPreferences(MODE_PRIVATE).getBoolean(LAST_NIGHT, false))
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
         handleIntent(intent)
         val repo = (application as InkReaderApp).settings
 
@@ -61,10 +64,10 @@ class MainActivity : ComponentActivity() {
 
             // One theme for the whole app: the page's night choice also covers menus and the library.
             val text = s.text[profile] ?: TextSettings.default(profile)
-            val night = profile == DisplayProfile.COLOR && PageColors.isNight(text.theme)
-            if (profile == DisplayProfile.COLOR) LaunchedEffect(night, text.theme) { applyNight(night, text.theme) }
+            val night = PageColors.isNight(text.theme)
+            LaunchedEffect(night, text.theme) { applyNight(night, text.theme) }
 
-            AppTheme(profile, eink, if (night) PageColors.inkOf(text.nightTone) else null) {
+            AppTheme(profile, eink, if (night) PageColors.inkOf(text.nightTone, profile) else null) {
                 val book = openBook
                 if (book == null) {
                     LibraryScreen(settings = s, repo = repo, onOpenFile = ::openFile, onOpen = { openBook = it })
@@ -100,6 +103,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(style, style)
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(
             if (night) android.graphics.Color.BLACK else android.graphics.Color.WHITE))
+        getPreferences(MODE_PRIVATE).edit().putBoolean(LAST_NIGHT, night).apply()
         // Remembered by Android for the next start, so the launch screen is black too.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) getSystemService(UiModeManager::class.java)
             ?.setApplicationNightMode(when (theme) {
@@ -108,6 +112,8 @@ class MainActivity : ComponentActivity() {
                 else -> UiModeManager.MODE_NIGHT_NO
             })
     }
+
+    private companion object { const val LAST_NIGHT = "last_night" }
 
     // Sync when the app comes up (take the other device's progress) and when it goes away
     // (screen off on the Palma, switching apps on the phone: hand over this device's progress).

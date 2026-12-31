@@ -2,6 +2,8 @@
     <!-- Night: the window is black from the first frame, no white flash when the app starts. -->
     <style name="Theme.InkReader" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowAnimationStyle">@null</item>
+        <!-- No start window (before Android 12): it knows only the system theme and flashed white at night. -->
+        <item name="android:windowDisablePreview">true</item>
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:statusBarColor">@android:color/black</item>
         <item name="android:windowLightStatusBar">false</item>

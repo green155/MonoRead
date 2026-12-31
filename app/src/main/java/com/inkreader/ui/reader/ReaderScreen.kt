@@ -428,7 +428,7 @@ private fun Reader(
 
     // A full e-ink refresh on request: long press on the footer, closing the menu.
     var refreshRequests by remember { mutableIntStateOf(0) }
-    /** A black frame, then the page. Always taken away again, also when a page turn cuts it short. */
+    /** A black frame, then the page: at night too, a white one would light up a dark room. Always taken away again, also when a page turn cuts it short. */
     suspend fun flash() {
         try { flashBlack = true; delay(80) } finally { flashBlack = false }
     }
@@ -535,7 +535,7 @@ private fun Reader(
             // Stored inside: a page drawn while the reader turned on is not thrown away.
             cache.get(i) ?: withContext(Dispatchers.Default) { Darken.apply(doc.render(i, wPx, hPx), darkness).also { cache.put(i, it) } }
 
-        // Night on a phone: photos and covers keep their colours, drawings on white turn black with the page.
+        // Night: photos and covers keep their colours, drawings on white turn black with the page.
         val pictures = remember(cache) { java.util.concurrent.ConcurrentHashMap<Int, List<TextRect>>() }
         suspend fun picturesFor(i: Int, bmp: Bitmap): List<TextRect> = pictures[i] ?: withContext(Dispatchers.Default) {
             if (doc.isPictures) listOf(TextRect(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat()))
@@ -545,7 +545,7 @@ private fun Reader(
             val bmp = bitmapFor(i)
             return bmp to if (night) picturesFor(i, bmp) else emptyList()
         }
-        val keepPictures = colors.dark && profile == DisplayProfile.COLOR
+        val keepPictures = colors.dark
 
         // Screen kept on for a while after each page turn (the phone's own timeout is often too short to read a page).
         val awake = settings.awake[profile] ?: Settings.defaultAwake(profile)
@@ -913,7 +913,7 @@ private fun Reader(
                 noteFor = null
             }
         }
-        if (flashBlack) Box(Modifier.fillMaxSize().background(if (colors.dark) Color.White else Color.Black))
+        if (flashBlack) Box(Modifier.fillMaxSize().background(Color.Black))
     }
 }
 
@@ -1221,14 +1221,19 @@ internal fun ThemeRow(text: TextSettings, profile: DisplayProfile, compact: Bool
                 )
             }
         }
-        // Night on a phone: the colour of the text on black.
-        if (profile == DisplayProfile.COLOR && PageColors.isNight(current)) {
+        // Night: the colour of the text on black, or how bright it is on e-ink.
+        if (PageColors.isNight(current)) {
             androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(NightTone.GREY to "Серый", NightTone.WARM to "Тёплый", NightTone.AMBER to "Янтарный").forEach { (t, label) ->
+                val eink = profile == DisplayProfile.EINK
+                listOf(
+                    NightTone.GREY to if (eink) "Белый" else "Серый",
+                    NightTone.WARM to if (eink) "Серый" else "Тёплый",
+                    NightTone.AMBER to if (eink) "Тусклый" else "Янтарный",
+                ).forEach { (t, label) ->
                     FilterChip(
                         selected = text.nightTone == t, onClick = { onText(text.copy(nightTone = t)) },
                         label = {
-                            Text(label, maxLines = 1, softWrap = false, color = PageColors.inkOf(t),
+                            Text(label, maxLines = 1, softWrap = false, color = PageColors.inkOf(t, profile),
                                 modifier = if (compact) Modifier else Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                         },
                         modifier = if (compact) Modifier else Modifier.weight(1f),
