@@ -128,6 +128,8 @@ import com.inkreader.ui.theme.LocalDisplayProfile
 import com.inkreader.ui.theme.LocalEink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -270,6 +272,8 @@ private fun Reader(
     var menuVisible by remember { mutableStateOf(false) }
     var bookTab by remember { mutableStateOf<Int?>(null) }   // open contents/bookmarks/notes dialog on this tab
     var flashBlack by remember { mutableStateOf(false) }
+    /** The page on screen: follows [page] once the new one is drawn, so a blank page is never shown. */
+    var shown by remember(uri) { mutableStateOf<ShownPage?>(null) }
     var turnsSinceFull by remember { mutableIntStateOf(0) }
     var firstLayout by remember(uri) { mutableStateOf(true) }
 
@@ -424,11 +428,15 @@ private fun Reader(
 
     // A full e-ink refresh on request: long press on the footer, closing the menu.
     var refreshRequests by remember { mutableIntStateOf(0) }
+    /** A black frame, then the page. Always taken away again, also when a page turn cuts it short. */
+    suspend fun flash() {
+        try { flashBlack = true; delay(80) } finally { flashBlack = false }
+    }
     suspend fun fullRefresh() {
         if (profile != DisplayProfile.EINK) return
         turnsSinceFull = 0
         if (eink.handlesFullRefresh) { delay(50); eink.fullRefresh(view) }
-        else { flashBlack = true; delay(80); flashBlack = false }
+        else flash()
     }
     LaunchedEffect(refreshRequests) { if (refreshRequests > 0) fullRefresh() }
     // The menu leaves ghosts of its buttons on e-ink: one full refresh once it closes.
@@ -439,19 +447,21 @@ private fun Reader(
         menuWasOpen = open
     }
 
-    // Remember position + e-ink refresh policy on every page change.
+    // Remember the position on every page change.
     LaunchedEffect(page, ready) {
         if (!ready) return@LaunchedEffect
         repo.touchBook(RecentBook(uri.toString(), title, page, progressOf(page, pageCount), doc.author))
+    }
+    // E-ink refresh policy, once the new page is on screen.
+    LaunchedEffect(shown?.page) {
+        if (shown == null) return@LaunchedEffect
         if (profile == DisplayProfile.EINK && settings.fullRefreshEvery > 0) {
             turnsSinceFull++
             if (turnsSinceFull >= settings.fullRefreshEvery) {
                 turnsSinceFull = 0
                 if (eink.handlesFullRefresh) {
                     delay(50); eink.fullRefresh(view)
-                } else {
-                    flashBlack = true; delay(80); flashBlack = false
-                }
+                } else flash()
             } else eink.pageUpdate(view)
         }
     }
@@ -520,9 +530,10 @@ private fun Reader(
         // Pages are drawn again when the text darkness changes.
         val darkness = text.darkness
         val renderVersion = layoutVersion * (TextSettings.MAX_DARKNESS + 1) + darkness
-        val cache = remember(doc, wPx, hPx, renderVersion) { LruCache<Int, Bitmap>(3) }
+        val cache = remember(doc, wPx, hPx, renderVersion) { LruCache<Int, Bitmap>(4) }   // the page, its neighbours and the one just left
         suspend fun bitmapFor(i: Int): Bitmap =
-            cache.get(i) ?: withContext(Dispatchers.Default) { Darken.apply(doc.render(i, wPx, hPx), darkness) }.also { cache.put(i, it) }
+            // Stored inside: a page drawn while the reader turned on is not thrown away.
+            cache.get(i) ?: withContext(Dispatchers.Default) { Darken.apply(doc.render(i, wPx, hPx), darkness).also { cache.put(i, it) } }
 
         // Night on a phone: photos and covers keep their colours, drawings on white turn black with the page.
         val pictures = remember(cache) { java.util.concurrent.ConcurrentHashMap<Int, List<TextRect>>() }
@@ -549,8 +560,12 @@ private fun Reader(
             }
         }
         DisposableEffect(window) { onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) } }
-        LaunchedEffect(page, renderVersion) {
+        LaunchedEffect(page, renderVersion, ready, keepPictures) {
             if (!ready) return@LaunchedEffect
+            val content = runCatching { pageFor(page, keepPictures) }
+            coroutineContext.ensureActive()
+            shown = ShownPage(page, renderVersion, content)
+            // Only now the neighbours: the page being waited for goes first.
             for (n in listOf(page + 1, page - 1)) if (n in 0 until pageCount && cache.get(n) == null) runCatching { pageFor(n, keepPictures) }
         }
 
@@ -695,22 +710,25 @@ private fun Reader(
                     .then(selectGestures),
                 contentAlignment = Alignment.Center,
             ) {
-                if (ready) {
+                val current = shown
+                if (ready && current != null) {
                     if (profile == DisplayProfile.COLOR) {
                         AnimatedContent(
-                            targetState = page to renderVersion,
+                            targetState = current,
                             transitionSpec = {
                                 slideInHorizontally { w -> w * direction } togetherWith slideOutHorizontally { w -> -w * direction }
                             },
+                            contentKey = { it.page to it.version },
                             label = "page",
-                        ) { (p, _) ->
+                        ) { p ->
                             Box(Modifier.fillMaxSize().background(colors.background)) {
-                                PageImage(p, renderVersion, colors, profile,
-                                    if (p == page) pageOverlays else emptyList(), if (p == page) selection else null) { pageFor(it, keepPictures) }
+                                PageImage(p, colors, profile,
+                                    if (p.page == page) pageOverlays else emptyList(), if (p.page == page) selection else null)
                             }
                         }
                     } else {
-                        PageImage(page, renderVersion, colors, profile, pageOverlays, selection) { pageFor(it, keepPictures) }
+                        PageImage(current, colors, profile,
+                            if (current.page == page) pageOverlays else emptyList(), if (current.page == page) selection else null)
                     }
                     if (bookmarkHere != null) Icon(
                         BookIcons.Bookmark, "Закладка",
@@ -923,21 +941,18 @@ private fun locate(doc: Document, page: Int, w: Int, h: Int, text: String): List
     return emptyList()
 }
 
+/** A drawn page: its picture and the pictures on it that are not recoloured, or why it failed. */
+private class ShownPage(val page: Int, val version: Int, val content: Result<Pair<Bitmap, List<TextRect>>>)
+
 @Composable
 private fun PageImage(
-    index: Int,
-    version: Int,
+    shown: ShownPage,
     colors: PageColors,
     profile: DisplayProfile,
     overlays: List<Overlay>,
     selection: TextSelection?,
-    /** The page and the pictures on it that are not recoloured. */
-    load: suspend (Int) -> Pair<Bitmap, List<TextRect>>,
 ) {
-    val bmp by produceState<Result<Pair<Bitmap, List<TextRect>>>?>(null, index, version, colors.dark) { value = runCatching { load(index) } }
-    when (val r = bmp) {
-        null -> {}
-        else -> r.fold(
+    shown.content.fold(
             onSuccess = { (bitmap, pictures) ->
                 Box(Modifier.fillMaxSize()) {
                     Image(bitmap.asImageBitmap(), null, contentScale = ContentScale.Fit, colorFilter = colors.filter, modifier = Modifier.fillMaxSize())
@@ -993,9 +1008,8 @@ private fun PageImage(
                     }
                 }
             },
-            onFailure = { Text("Ошибка страницы ${index + 1}: ${it.message}") },
-        )
-    }
+            onFailure = { Text("Ошибка страницы ${shown.page + 1}: ${it.message}") },
+    )
 }
 
 
